@@ -43,7 +43,10 @@ Goal: **HTTPS URL that works on phone Safari** without your laptop running.
 
 Your local DB is gitignored. Without this step, the cloud app is empty.
 
-1. On your Mac: copy `~/dev/FLOPS/server/nutrition.db`.
+1. On your Mac: stop the local API, then copy `~/dev/FLOPS/server/nutrition.db`. The server runs
+   SQLite in WAL mode, so while it is running recent writes sit in `nutrition.db-wal` next to the
+   file; stopping it folds them back in. (Or, with it running: `sqlite3 nutrition.db ".backup copy.db"`
+   and upload `copy.db`.)
 2. Use Render Shell / SFTP / `scp` to place it at `/var/data/nutrition.db` on the disk.
 3. Restart the Web Service.
 

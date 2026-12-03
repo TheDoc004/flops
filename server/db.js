@@ -2,24 +2,16 @@ const Database = require('better-sqlite3');
 const { parseServingText } = require('./supplementDose');
 
 /**
- * Repairs ingredients that say they are measured by weight but carry no grams
- * per serving, while their unit fields describe a perfectly good serving
- * ("1 serving", "1 scoop"). Those rows are HYBRIDS: the write path defaults
- * tracking_type to 'weight' whenever a client omits it, so an ingredient saved
- * with a unit-shaped serving lands as weight-tracked with nothing to scale by,
- * and then cannot be logged at all — "needs grams per serving before it can be
- * logged", on an ingredient whose serving is right there in the row.
- *
- * Flipping them to 'unit' is safe because such a row is currently unloggable:
- * every scaling path returns null for it, so there is no working behaviour to
- * preserve, and the unit fields are the only description of a serving it has.
- * Rows with no unit information are genuinely incomplete and are left alone for
- * the user to fix. Idempotent.
- */
-/**
  * Placeholder grams_per_serving = 1 (or other < 3g) blew up MCP per_100g derivation.
  * Diego's library: null cosmetic gps on unit-tracked ids; flip weight-tracked
  * rice cakes / bagel (eaten by piece) to unit + null gps. Idempotent. No invented weights.
+ *
+ * The ids are Diego's rows, but this runs on every database (demo, other
+ * users'), where the same ids are unrelated foods. So a row is only touched
+ * while it still carries the placeholder it fixes (0 < grams_per_serving < 3,
+ * which isUsableGramsPerServing already treats as unknown, and writes reject):
+ * a real serving weight at one of these ids is left alone. It also runs once
+ * per database (see ONE_OFF_REPAIRS), so a later edit by the user is kept.
  */
 function repairPlaceholderGramsPerServing(db) {
   const nullUnitCosmetic = db
@@ -27,6 +19,7 @@ function repairPlaceholderGramsPerServing(db) {
       `UPDATE label_ingredients
           SET grams_per_serving = NULL
         WHERE id IN (13, 27, 28, 29, 31)
+          AND tracking_type = 'unit'
           AND grams_per_serving IS NOT NULL
           AND grams_per_serving > 0
           AND grams_per_serving < 3`
@@ -50,14 +43,9 @@ function repairPlaceholderGramsPerServing(db) {
   const run = db.transaction(() => {
     for (const id of flipIds) {
       const row = get.get(id);
-      if (!row) continue;
+      if (!row || row.grams_per_serving == null) continue;
       const gps = Number(row.grams_per_serving);
-      const stillPlaceholder =
-        row.tracking_type === 'weight' ||
-        (Number.isFinite(gps) && gps > 0 && gps < 3);
-      if (!stillPlaceholder && row.grams_per_serving == null && row.tracking_type === 'unit') {
-        continue;
-      }
+      const stillPlaceholder = Number.isFinite(gps) && gps > 0 && gps < 3;
       if (!stillPlaceholder) continue;
       const unit = String(row.unit_name || '').trim() || 'piece';
       const qty = Number(row.serving_quantity) > 0 ? Number(row.serving_quantity) : 1;
@@ -69,6 +57,21 @@ function repairPlaceholderGramsPerServing(db) {
   return { nulled: nullUnitCosmetic.changes, flipped };
 }
 
+/**
+ * Repairs ingredients that say they are measured by weight but carry no grams
+ * per serving, while their unit fields describe a perfectly good serving
+ * ("1 serving", "1 scoop"). Those rows are HYBRIDS: the write path defaults
+ * tracking_type to 'weight' whenever a client omits it, so an ingredient saved
+ * with a unit-shaped serving lands as weight-tracked with nothing to scale by,
+ * and then cannot be logged at all — "needs grams per serving before it can be
+ * logged", on an ingredient whose serving is right there in the row.
+ *
+ * Flipping them to 'unit' is safe because such a row is currently unloggable:
+ * every scaling path returns null for it, so there is no working behaviour to
+ * preserve, and the unit fields are the only description of a serving it has.
+ * Rows with no unit information are genuinely incomplete and are left alone for
+ * the user to fix. Idempotent.
+ */
 function repairHybridIngredientTracking(db) {
   const rows = db
     .prepare(
@@ -192,8 +195,98 @@ function repairMcpRecipeEntrySnapshots(db) {
   return repaired;
 }
 
+/**
+ * Schema versioning. PRAGMA user_version records how far this database has been
+ * migrated, so the column checks below run once per database instead of on
+ * every boot.
+ *
+ *   0  never versioned. Either a brand-new file or a database from before this
+ *      existed (the live one). ensureBaselineColumns() is idempotent: it adds
+ *      only what is missing, so on an existing database it changes nothing and
+ *      we just stamp the version.
+ *   1  baseline: everything ensureBaselineColumns() sets up.
+ *
+ * To change the schema from now on, append to MIGRATIONS with the next version
+ * number. Each `up` runs once, in a transaction, and must still be safe on a
+ * brand-new database (createDb's CREATE TABLE blocks are not versioned), so use
+ * addColumnIfMissing() rather than a bare ALTER TABLE ... ADD COLUMN.
+ */
+const BASELINE_VERSION = 1;
+const MIGRATIONS = [
+  // { version: 2, name: 'example', up(db) { addColumnIfMissing(db, 'recipes', 'example', 'TEXT'); } },
+];
+const SCHEMA_VERSION = MIGRATIONS.reduce((v, m) => Math.max(v, m.version), BASELINE_VERSION);
+
+function addColumnIfMissing(db, table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
+  if (cols.length && !cols.includes(column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    return true;
+  }
+  return false;
+}
+
+function runSchemaMigrations(db) {
+  const current = db.pragma('user_version', { simple: true });
+  if (current < BASELINE_VERSION) {
+    db.transaction(() => {
+      ensureBaselineColumns(db);
+      db.pragma(`user_version = ${BASELINE_VERSION}`);
+    })();
+  }
+  for (const m of [...MIGRATIONS].sort((a, b) => a.version - b.version)) {
+    if (m.version <= Math.max(current, BASELINE_VERSION)) continue;
+    db.transaction(() => {
+      m.up(db);
+      db.pragma(`user_version = ${m.version}`);
+    })();
+  }
+}
+
+/**
+ * One-off data repairs. Each runs at most once per database and is recorded in
+ * one_off_repairs, so a boot no longer rescans every log entry. Every repair
+ * here is idempotent, which is what makes recording it as done on the first
+ * boot after deploy safe for a database that already ran it on every boot.
+ * New repairs: append with a new, never-reused name. A repair that should run
+ * again later gets a new name, not a deleted row.
+ */
+const ONE_OFF_REPAIRS = [
+  ['hybrid_ingredient_tracking', repairHybridIngredientTracking],
+  ['logged_ingredient_units', repairLoggedIngredientUnits],
+  ['placeholder_grams_per_serving', repairPlaceholderGramsPerServing],
+  ['mcp_recipe_entry_snapshots', repairMcpRecipeEntrySnapshots],
+];
+
+function runOneOffRepairs(db) {
+  const done = new Set(db.prepare('SELECT name FROM one_off_repairs').all().map(r => r.name));
+  const record = db.prepare('INSERT INTO one_off_repairs (name, ran_at, result_json) VALUES (?, ?, ?)');
+  for (const [name, repair] of ONE_OFF_REPAIRS) {
+    if (done.has(name)) continue;
+    db.transaction(() => {
+      const result = repair(db);
+      record.run(name, new Date().toISOString(), JSON.stringify(result ?? null));
+    })();
+  }
+}
+
+/** WAL + a busy timeout for file databases. In-memory/temp databases keep their default journal. */
+function configureConnection(db) {
+  db.pragma('busy_timeout = 5000');
+  if (db.memory) return;
+  try {
+    const mode = db.pragma('journal_mode = WAL', { simple: true });
+    if (String(mode).toLowerCase() !== 'wal') {
+      console.warn(`[db] could not switch to WAL (journal_mode is ${mode}); continuing`);
+    }
+  } catch (err) {
+    console.warn(`[db] could not switch to WAL: ${err.message}; continuing`);
+  }
+}
+
 function createDb(dbPath) {
   const db = new Database(dbPath);
+  configureConnection(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS recipes (
       id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -599,6 +692,114 @@ function createDb(dbPath) {
       created_at           TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
   `);
+
+  // In-app "Report a problem". Deliberately holds only what the reporter typed
+  // plus where they were — never a copy of their logs.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS problem_reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      text TEXT NOT NULL,
+      route TEXT,
+      app_version TEXT,
+      created_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'new'
+    );
+    CREATE INDEX IF NOT EXISTS idx_problem_reports_status_created
+      ON problem_reports(status, created_at);
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS mcp_write_audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      proposal_id TEXT,
+      kind TEXT NOT NULL,
+      confirmation_code TEXT NOT NULL DEFAULT '',
+      user_confirmation_text TEXT NOT NULL DEFAULT '',
+      preview_json TEXT NOT NULL DEFAULT '{}',
+      result_row_ids_json TEXT NOT NULL DEFAULT '{}',
+      operation_id TEXT,
+      created_at TEXT NOT NULL,
+      op TEXT,
+      before_json TEXT,
+      after_json TEXT,
+      response_json TEXT,
+      warnings_json TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_mcp_write_audit_user_created
+      ON mcp_write_audit(user_id, created_at);
+  `);
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_mcp_write_audit_user_op
+      ON mcp_write_audit(user_id, operation_id)
+      WHERE operation_id IS NOT NULL AND operation_id != '';
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS one_off_repairs (
+      name        TEXT PRIMARY KEY,
+      ran_at      TEXT NOT NULL,
+      result_json TEXT
+    );
+  `);
+
+  runSchemaMigrations(db);
+  copyLegacyDayGoals(db);
+
+  const { GYM_EXERCISES } = require('./gymCatalog');
+
+  // Seed exercise library if empty
+  const libCount = db.prepare('SELECT COUNT(*) AS n FROM exercise_library').get().n;
+  if (libCount === 0) {
+    const insertExercise = db.prepare(
+      `INSERT OR IGNORE INTO exercise_library (name, primary_muscle, secondary_muscles, movement_type, equipment)
+       VALUES (?, ?, ?, ?, ?)`
+    );
+    const seedExercises = db.transaction(() => {
+      for (const row of GYM_EXERCISES) insertExercise.run(...row);
+    });
+    seedExercises();
+  }
+
+  const gymLibCount = db.prepare('SELECT COUNT(*) AS n FROM gym_exercises WHERE user_id = 0').get().n;
+  if (gymLibCount === 0) {
+    const insertGym = db.prepare(
+      `INSERT OR IGNORE INTO gym_exercises (user_id, name, primary_muscle, secondary_muscles, movement_type, equipment)
+       VALUES (0, ?, ?, ?, ?, ?)`
+    );
+    const seedGym = db.transaction(() => {
+      for (const row of GYM_EXERCISES) insertGym.run(...row);
+    });
+    seedGym();
+  }
+
+  const { migrateLegacyUserZero } = require('./authService');
+  migrateLegacyUserZero(db);
+
+  // Needs log_entries.user_id, which migrateLegacyUserZero adds, so it comes
+  // after it (it used to sit before it and only appeared on a second boot).
+  const logColsAfterSoft = db.prepare('PRAGMA table_info(log_entries)').all().map(c => c.name);
+  if (logColsAfterSoft.includes('user_id') && logColsAfterSoft.includes('is_deleted')) {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_log_entries_user_date_alive
+        ON log_entries(user_id, date)
+        WHERE COALESCE(is_deleted, 0) = 0
+    `);
+  }
+
+  runOneOffRepairs(db);
+
+  return db;
+}
+
+/**
+ * Baseline schema (user_version 1): the column checks that used to run on every
+ * boot. Idempotent, and now run only while user_version is below 1. The data
+ * backfills inside it (supplement doses, body_units) fire only when their column
+ * is first added, exactly as before. Don't add to this: use MIGRATIONS.
+ */
+function ensureBaselineColumns(db) {
   const recipeCols = db.prepare('PRAGMA table_info(recipes)').all().map(c => c.name);
   if (!recipeCols.includes('ingredients')) {
     db.exec(`ALTER TABLE recipes ADD COLUMN ingredients TEXT NOT NULL DEFAULT '[]'`);
@@ -688,39 +889,6 @@ function createDb(dbPath) {
   if (goalVersionCols.length && !goalVersionCols.includes('source')) {
     db.exec(`ALTER TABLE day_goal_versions ADD COLUMN source TEXT NOT NULL DEFAULT 'app'`);
   }
-  const legacyGoalRows = db
-    .prepare('SELECT user_id, weekday, calories, protein_g, carbs_g, fat_g FROM day_goals ORDER BY user_id, weekday')
-    .all();
-  if (legacyGoalRows.length > 0) {
-    const migrateLegacyGoals = db.prepare(`
-      INSERT INTO day_goal_versions (
-        user_id, effective_start_date, weekday,
-        calories_min, calories_max,
-        protein_g_min, protein_g_max,
-        carbs_g_min, carbs_g_max,
-        fat_g_min, fat_g_max
-      ) VALUES (?, '1970-01-01', ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(user_id, effective_start_date, weekday) DO NOTHING
-    `);
-    const runMigration = db.transaction(rows => {
-      for (const row of rows) {
-        migrateLegacyGoals.run(
-          row.user_id,
-          row.weekday,
-          row.calories,
-          row.calories,
-          row.protein_g,
-          row.protein_g,
-          row.carbs_g,
-          row.carbs_g,
-          row.fat_g,
-          row.fat_g
-        );
-      }
-    });
-    runMigration(legacyGoalRows);
-  }
-
   const labelCols = db.prepare('PRAGMA table_info(label_ingredients)').all().map(c => c.name);
   if (labelCols.length && !labelCols.includes('base_label')) {
     db.exec(`ALTER TABLE label_ingredients ADD COLUMN base_label TEXT`);
@@ -771,10 +939,6 @@ function createDb(dbPath) {
   if (labelCols.length && !labelCols.includes('micros_json')) {
     db.exec(`ALTER TABLE label_ingredients ADD COLUMN micros_json TEXT`);
   }
-  repairHybridIngredientTracking(db);
-  repairLoggedIngredientUnits(db);
-  repairPlaceholderGramsPerServing(db);
-
   // Supplements: separate the label's serving from the amount actually taken.
   // Stored macros/micros are per LABEL serving (that's what every capture path
   // reports), so dose_qty / label_serving_qty is the factor applied downstream.
@@ -870,16 +1034,6 @@ function createDb(dbPath) {
   if (logColsMcp.length && !logColsMcp.includes('is_deleted')) {
     db.exec(`ALTER TABLE log_entries ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0`);
   }
-  // user_id is added by auth migrations; only index when present.
-  const logColsAfterSoft = db.prepare('PRAGMA table_info(log_entries)').all().map(c => c.name);
-  if (logColsAfterSoft.includes('user_id') && logColsAfterSoft.includes('is_deleted')) {
-    db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_log_entries_user_date_alive
-        ON log_entries(user_id, date)
-        WHERE COALESCE(is_deleted, 0) = 0
-    `);
-  }
-
   const labelColsMcp = db.prepare('PRAGMA table_info(label_ingredients)').all().map(c => c.name);
   if (labelColsMcp.length && !labelColsMcp.includes('created_via')) {
     db.exec(`ALTER TABLE label_ingredients ADD COLUMN created_via TEXT NOT NULL DEFAULT 'app'`);
@@ -896,46 +1050,8 @@ function createDb(dbPath) {
     db.exec(`ALTER TABLE supplements ADD COLUMN created_via TEXT NOT NULL DEFAULT 'app'`);
   }
 
-  // In-app "Report a problem". Deliberately holds only what the reporter typed
-  // plus where they were — never a copy of their logs.
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS problem_reports (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL,
-      text TEXT NOT NULL,
-      route TEXT,
-      app_version TEXT,
-      created_at TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'new'
-    );
-    CREATE INDEX IF NOT EXISTS idx_problem_reports_status_created
-      ON problem_reports(status, created_at);
-  `);
-
   // Phase 3: proposals handshake removed — drop leftover Phase 2 table.
   db.exec(`DROP TABLE IF EXISTS mcp_proposals`);
-
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS mcp_write_audit (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL,
-      proposal_id TEXT,
-      kind TEXT NOT NULL,
-      confirmation_code TEXT NOT NULL DEFAULT '',
-      user_confirmation_text TEXT NOT NULL DEFAULT '',
-      preview_json TEXT NOT NULL DEFAULT '{}',
-      result_row_ids_json TEXT NOT NULL DEFAULT '{}',
-      operation_id TEXT,
-      created_at TEXT NOT NULL,
-      op TEXT,
-      before_json TEXT,
-      after_json TEXT,
-      response_json TEXT,
-      warnings_json TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_mcp_write_audit_user_created
-      ON mcp_write_audit(user_id, created_at);
-  `);
 
   const auditCols = db.prepare('PRAGMA table_info(mcp_write_audit)').all().map(c => c.name);
   if (auditCols.length && !auditCols.includes('op')) {
@@ -956,11 +1072,6 @@ function createDb(dbPath) {
   if (auditCols.length && !auditCols.includes('reverted_at')) {
     db.exec(`ALTER TABLE mcp_write_audit ADD COLUMN reverted_at TEXT`);
   }
-  db.exec(`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_mcp_write_audit_user_op
-      ON mcp_write_audit(user_id, operation_id)
-      WHERE operation_id IS NOT NULL AND operation_id != '';
-  `);
 
   // Supplements may predate micronutrient tracking — add the exact-micros column.
   const supplementCols = db.prepare('PRAGMA table_info(supplements)').all().map(c => c.name);
@@ -984,44 +1095,53 @@ function createDb(dbPath) {
   if (presetExCols.length && !presetExCols.includes('exercise_library_id')) {
     db.exec(`ALTER TABLE workout_preset_exercises ADD COLUMN exercise_library_id INTEGER`);
   }
+}
 
-  const { GYM_EXERCISES } = require('./gymCatalog');
-
-  // Seed exercise library if empty
-  const libCount = db.prepare('SELECT COUNT(*) AS n FROM exercise_library').get().n;
-  if (libCount === 0) {
-    const insertExercise = db.prepare(
-      `INSERT OR IGNORE INTO exercise_library (name, primary_muscle, secondary_muscles, movement_type, equipment)
-       VALUES (?, ?, ?, ?, ?)`
-    );
-    const seedExercises = db.transaction(() => {
-      for (const row of GYM_EXERCISES) insertExercise.run(...row);
+/**
+ * Copies legacy per-weekday goals (day_goals, which nothing writes any more)
+ * into day_goal_versions. Still runs every boot: it reads a small table and
+ * ON CONFLICT DO NOTHING keeps it idempotent.
+ */
+function copyLegacyDayGoals(db) {
+  const legacyGoalRows = db
+    .prepare('SELECT user_id, weekday, calories, protein_g, carbs_g, fat_g FROM day_goals ORDER BY user_id, weekday')
+    .all();
+  if (legacyGoalRows.length > 0) {
+    const migrateLegacyGoals = db.prepare(`
+      INSERT INTO day_goal_versions (
+        user_id, effective_start_date, weekday,
+        calories_min, calories_max,
+        protein_g_min, protein_g_max,
+        carbs_g_min, carbs_g_max,
+        fat_g_min, fat_g_max
+      ) VALUES (?, '1970-01-01', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, effective_start_date, weekday) DO NOTHING
+    `);
+    const runMigration = db.transaction(rows => {
+      for (const row of rows) {
+        migrateLegacyGoals.run(
+          row.user_id,
+          row.weekday,
+          row.calories,
+          row.calories,
+          row.protein_g,
+          row.protein_g,
+          row.carbs_g,
+          row.carbs_g,
+          row.fat_g,
+          row.fat_g
+        );
+      }
     });
-    seedExercises();
+    runMigration(legacyGoalRows);
   }
-
-  const gymLibCount = db.prepare('SELECT COUNT(*) AS n FROM gym_exercises WHERE user_id = 0').get().n;
-  if (gymLibCount === 0) {
-    const insertGym = db.prepare(
-      `INSERT OR IGNORE INTO gym_exercises (user_id, name, primary_muscle, secondary_muscles, movement_type, equipment)
-       VALUES (0, ?, ?, ?, ?, ?)`
-    );
-    const seedGym = db.transaction(() => {
-      for (const row of GYM_EXERCISES) insertGym.run(...row);
-    });
-    seedGym();
-  }
-
-  const { migrateLegacyUserZero } = require('./authService');
-  migrateLegacyUserZero(db);
-
-  repairMcpRecipeEntrySnapshots(db);
-
-  return db;
 }
 
 module.exports = {
   createDb,
+  SCHEMA_VERSION,
+  ONE_OFF_REPAIR_NAMES: ONE_OFF_REPAIRS.map(([name]) => name),
+  addColumnIfMissing,
   repairLoggedIngredientUnits,
   repairHybridIngredientTracking,
   repairPlaceholderGramsPerServing,
