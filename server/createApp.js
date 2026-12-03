@@ -80,7 +80,7 @@ function createApp(db = createDb(process.env.DB_PATH || './nutrition.db'), opts 
   app.use('/api/training', createTrainingRouter(db));
   app.use('/api/workouts', createWorkoutsRouter(db));
   app.use('/api/gym', createGymRouter(db));
-  app.use('/api/supplements', createSupplementsRouter(db));
+  app.use('/api/supplements', createSupplementsRouter(db, { aiGuard }));
   app.use('/api/barcode', createBarcodeRouter(db));
   app.use('/api/coach', createCoachRouter(db));
   app.use('/api/prep', createPrepRouter(db));

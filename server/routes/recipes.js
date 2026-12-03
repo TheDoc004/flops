@@ -11,6 +11,8 @@ const {
   microsJsonPreferringLabels,
   normalizedIngredientsFromRecipe,
 } = require('../mealMicros');
+const { estimateMicrosFromIngredients } = require('../microEstimateService');
+const { meteredEstimator } = require('../aiUsage');
 
 function parseIngredientsColumn(raw) {
   return parseIngredientsJson(raw);
@@ -299,13 +301,19 @@ function createRecipesRouter(db) {
 
       let microsJson = row.micros_fingerprint === fingerprint ? row.micros_json : null;
       if (!microsJson) {
+        // Counted against the user's monthly AI cap; over the cap the macros
+        // still come back, just without an estimate.
+        const estimate = meteredEstimator(db, userId, estimateMicrosFromIngredients);
         microsJson = rows.length > 0
-          ? await microsJsonPreferringLabels(db, rows, userId)
-          : await microsJsonFromIngredients(nameOnly);
+          ? await microsJsonPreferringLabels(db, rows, userId, { estimate })
+          : await microsJsonFromIngredients(nameOnly, { estimate });
         // Store the fingerprint even on a null result: a recipe whose micros
         // genuinely can't be estimated shouldn't retry the AI on every expand.
-        db.prepare('UPDATE recipes SET micros_json = ?, micros_fingerprint = ? WHERE id = ? AND user_id = ?')
-          .run(microsJson, fingerprint, req.params.id, userId);
+        // A call held back by the cap isn't that, so it isn't cached.
+        if (!estimate.skipped) {
+          db.prepare('UPDATE recipes SET micros_json = ?, micros_fingerprint = ? WHERE id = ? AND user_id = ?')
+            .run(microsJson, fingerprint, req.params.id, userId);
+        }
       }
 
       let micros = null;
