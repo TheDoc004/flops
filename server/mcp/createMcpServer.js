@@ -381,7 +381,8 @@ function createFlopsMcpServer(db, userId) {
         + 'weight_basis, nutrition_source, and whether micros exist. Prefer these IDs in log_meal '
         + 'instead of creating duplicate foods. To look up several foods at once (e.g. every item '
         + 'in a meal), pass queries: one call returns a result group per query, '
-        + 'each ranked by use_count (limit defaults to 5 per query).',
+        + 'each ranked by use_count (limit defaults to 5 per query). '
+        + 'Archived foods are left out unless include_archived is true (they come back with is_archived: true).',
       inputSchema: {
         query: z.string().optional().describe('Name or brand substring (case-insensitive)'),
         queries: z
@@ -391,22 +392,27 @@ function createFlopsMcpServer(db, userId) {
           .optional()
           .describe('Several searches in one call; returns results[] with one group per query'),
         limit: z.number().int().min(1).max(50).optional().describe('Max matches (per query when using queries)'),
+        include_archived: z
+          .boolean()
+          .optional()
+          .describe('Also return archived foods (default false), e.g. to find one to unarchive'),
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async ({ query, queries, limit }) => {
+    async ({ query, queries, limit, include_archived }) => {
+      const includeArchived = !!include_archived;
       if (queries?.length) {
         if (query) return reads.errorResult('Pass query or queries, not both');
         return reads.textResult({
           results: queries.map(q => ({
             query: q,
-            ingredients: reads.searchIngredients(db, userId, q, { limit: limit ?? 5 }),
+            ingredients: reads.searchIngredients(db, userId, q, { limit: limit ?? 5, includeArchived }),
           })),
         });
       }
       return reads.textResult({
         query: query || '',
-        ingredients: reads.searchIngredients(db, userId, query, { limit }),
+        ingredients: reads.searchIngredients(db, userId, query, { limit, includeArchived }),
       });
     }
   );
@@ -420,7 +426,7 @@ function createFlopsMcpServer(db, userId) {
         + 'and per 100g, which nutrients were AI-estimated (estimated_keys) vs stored from a label or '
         + 'an explicit write (stored_keys), which are stored as zero (zero_keys), and which are absent. '
         + 'Meal micros are summed live from these values — use this to trace a suspicious meal total '
-        + 'to the ingredient behind it.',
+        + 'to the ingredient behind it. Works for archived foods too (is_archived: true).',
       inputSchema: {
         label_ingredient_id: z.number().int().positive(),
       },
@@ -580,7 +586,8 @@ function createFlopsMcpServer(db, userId) {
         + 'Macros are per-100g; optional micros_per_100g are scaled to the serving and stored in micros_json (per label serving). '
         + 'When writing micros_per_100g, micros_confidence is required (high|medium|low). '
         + 'If a library name is highly similar, the call is REFUSED unless allow_duplicate=true '
-        + '(returns matching rows). Warnings may flag missing fiber/micros; they never block the write.',
+        + '(returns matching rows). Archived foods never block; a similar archived one is named in warnings. '
+        + 'Warnings may flag missing fiber/micros; they never block the write.',
       inputSchema: z
         .object({
           name: z.string().min(1),
@@ -702,6 +709,42 @@ function createFlopsMcpServer(db, userId) {
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     async (args) => wrapWrite(writes.compactFoodUpdate(writes.updateFoodItem(db, userId, args)))
+  );
+
+  const archiveSchema = z
+    .object({
+      label_ingredient_id: z.number().int().positive(),
+      operation_id: z.string().optional(),
+    })
+    .strict();
+
+  registerTool(
+    'archive_food_item',
+    {
+      title: 'Archive food item',
+      description:
+        `${WRITE_NOW} Archive an ingredient-library food: it leaves search_ingredients and similar-food `
+        + 'suggestions, but recipes, meal preps and logged meals that use it keep working unchanged, and '
+        + 'get_ingredient still reads it. Logging it by id still works, with a warning. Nothing is deleted; '
+        + 'undo with unarchive_food_item or revert_mcp_write. no_change: true means it was already archived.',
+      inputSchema: archiveSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async (args) => wrapWrite(writes.archiveFoodItem(db, userId, args))
+  );
+
+  registerTool(
+    'unarchive_food_item',
+    {
+      title: 'Unarchive food item',
+      description:
+        `${WRITE_NOW} Put an archived ingredient-library food back in search and suggestions. `
+        + 'Find archived foods with search_ingredients include_archived: true. '
+        + 'no_change: true means it was not archived.',
+      inputSchema: archiveSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async (args) => wrapWrite(writes.unarchiveFoodItem(db, userId, args))
   );
 
   registerTool(
@@ -1047,7 +1090,7 @@ function createFlopsMcpServer(db, userId) {
       title: 'Write batch',
       description:
         `${WRITE_NOW} Run multiple write ops in one all-or-nothing transaction. `
-        + 'add_food_item may set ref; later log_meal or create_meal_prep items can use that ref. Ops: add_food_item, log_meal, update_food_item, update_meal_entry, delete_meal_entry, update_supplement, create_meal_prep, create_recipe, update_recipe, log_body_weight, set_maintenance_calories, update_goals, add_diet_phase, update_diet_phase, delete_diet_phase. Any failure rolls back all.',
+        + 'add_food_item may set ref; later log_meal or create_meal_prep items can use that ref. Ops: add_food_item, log_meal, update_food_item, archive_food_item, unarchive_food_item, update_meal_entry, delete_meal_entry, update_supplement, create_meal_prep, create_recipe, update_recipe, log_body_weight, set_maintenance_calories, update_goals, add_diet_phase, update_diet_phase, delete_diet_phase. Any failure rolls back all.',
       inputSchema: z
         .object({
           operations: z.array(z.record(z.string(), z.any())).min(1),

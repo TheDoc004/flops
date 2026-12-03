@@ -553,9 +553,14 @@ function getRecipe(db, userId, recipeId) {
   const getIng = db.prepare(
     'SELECT name, tracking_type, unit_name, grams_per_unit, grams_per_serving, grams_per_ml FROM label_ingredients WHERE id = ? AND user_id = ?'
   );
+  const isArchived = db.prepare(
+    'SELECT 1 FROM label_ingredients WHERE id = ? AND user_id = ? AND COALESCE(is_archived, 0) = 1'
+  );
   const lines = listRecipeIngredientLines(recipe).map(l => {
     const lid = l.label_ingredient_id != null ? Number(l.label_ingredient_id) : null;
     const base = { label_ingredient_id: lid, name: l.name, amount: Number(l.amount), unit: l.unit };
+    // An archived ingredient still counts in its recipes; the flag just says so.
+    if (lid && isArchived.get(lid, userId)) base.is_archived = true;
     if (!lid) return { ...base, error: 'NOT_LINKED', hint: 'Line is not linked to a library ingredient.' };
     try {
       const r = resolveReceiptForLog(db, [{ name: l.name, amount: Number(l.amount), unit: l.unit, label_ingredient_id: lid }], userId).rows[0];
@@ -663,14 +668,15 @@ function per100FromServing(row) {
  * Search the ingredient library by name/brand substring.
  * Macros on the row are per label serving; per_100g is derived when grams_per_serving is set.
  */
-function searchIngredients(db, userId, query, { limit = 25 } = {}) {
+function searchIngredients(db, userId, query, { limit = 25, includeArchived = false } = {}) {
   const lim = Math.min(50, Math.max(1, Number(limit) || 25));
   const q = String(query || '').trim().toLowerCase();
+  // Archived rows are out of search unless asked for (e.g. to find one to unarchive).
   const rows = db
     .prepare(
       `SELECT ${INGREDIENT_COLUMNS}
          FROM label_ingredients
-        WHERE user_id = ?
+        WHERE user_id = ? ${includeArchived ? '' : 'AND COALESCE(is_archived, 0) = 0'}
         ORDER BY use_count DESC, name COLLATE NOCASE`
     )
     .all(userId);
@@ -753,6 +759,8 @@ function shapeIngredient(r) {
     tracking_type: r.tracking_type || null,
     barcode: r.barcode || null,
     created_via: r.created_via || 'app',
+    // Only present when set, so active rows read exactly as before.
+    ...(r.is_archived ? { is_archived: true } : {}),
     per_serving: {
       calories: r.calories,
       protein_g: r.protein_g,
@@ -772,7 +780,8 @@ function shapeIngredient(r) {
 const INGREDIENT_COLUMNS = `id, name, brand_name, serving_size_text, grams_per_serving,
               calories, protein_g, carbs_g, fat_g, fiber_g, micros_json,
               weight_basis, nutrition_source, source_type, tracking_type, created_via, barcode,
-              unit_name, serving_quantity, grams_per_unit, servings_per_container, grams_per_ml`;
+              unit_name, serving_quantity, grams_per_unit, servings_per_container, grams_per_ml,
+              COALESCE(is_archived, 0) AS is_archived`;
 
 /**
  * One ingredient with its STORED micronutrients — the per-serving values every

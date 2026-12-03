@@ -250,7 +250,17 @@ Kinds are mirrored in `client/src/features/adherence/phaseMeta.js`.
 - `POST /api/label-ingredients`
 - `PUT /api/label-ingredients/:id`
 - `POST /api/label-ingredients/used` — increment use_count
-- `DELETE /api/label-ingredients/:id`
+- `POST /api/label-ingredients/:id/archive` / `POST /api/label-ingredients/:id/unarchive` — set `is_archived` (owner only; returns the row)
+- `DELETE /api/label-ingredients/:id` — hard delete (breaks recipes that use the row; prefer archive)
+
+**Archived ingredients** (`label_ingredients.is_archived`, schema v2) are hidden from pickers, search and
+suggestions but keep working wherever they are already referenced. The list endpoint still returns them
+(flagged `is_archived: 1`) because the log, meal-builder and meal-prep screens look recipe lines up by id
+in it — hiding them is the client's job. Server-side they are left out of MCP `search_ingredients`
+(unless `include_archived`), the MCP similar-food suggestions, the `add_food_item` duplicate refusal,
+the barcode `existing_ingredient` match, and the AI logger / substitute library. Reads by id (recipes,
+log entries, `get_ingredient`, `resolveReceiptForLog`) never filter on it; logging one by id is allowed
+(MCP adds a warning).
 
 ## Database Schema (Key Tables)
 
@@ -271,7 +281,7 @@ Kinds are mirrored in `client/src/features/adherence/phaseMeta.js`.
 `diet_phases` — `id, user_id, kind, label, start_date, end_date (NULL = ongoing), notes, source (app|mcp), is_deleted, created_at, updated_at`
 
 ### Ingredients
-`label_ingredients` — `id, user_id, name, base_label, brand_name, serving_size_text, grams_per_serving, calories, protein_g, carbs_g, fat_g, fiber_g, photo_data_uri, source_type (manual|scanned_label|built_in|barcode), use_count, last_used_at, barcode, micros_json, grams_per_ml`
+`label_ingredients` — `id, user_id, name, base_label, brand_name, serving_size_text, grams_per_serving, calories, protein_g, carbs_g, fat_g, fiber_g, photo_data_uri, source_type (manual|scanned_label|built_in|barcode), use_count, last_used_at, barcode, micros_json, grams_per_ml, is_archived`
 
 **Fiber has one answer per ingredient.** `server/ingredientFiber.js` reads it: the `fiber_g` macro column when set, else `micros_json` fiber (both are per stored serving), else `null` — unknown, never 0. Every server path that computes meal fiber (log snapshots via `ingredientMacrosForAmount` / `macrosFromReceiptRows`, recipe nutrition, MCP `log_meal`, `get_day` / `get_log_range` totals, `search_ingredients`) goes through it, and sums count only the known values (all unknown → `null`). Ingredient writes (app and MCP) fill an empty `fiber_g` from micros; `server/scripts/backfill-fiber.js <db> [--apply]` (dry run by default) does the same for older rows.
 

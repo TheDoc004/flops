@@ -84,7 +84,7 @@ function createApp(db = createDb(process.env.DB_PATH || './nutrition.db'), opts 
   app.use('/api/mcp-writes', createMcpWritesRouter(db));
   app.use('/api/me', rateLimit({ windowMs: 60_000, max: 10 }), createMeRouter(db));
 
-  const ai = createAiRouter();
+  const ai = createAiRouter(db);
   app.use('/api/ai', rateLimit({ windowMs: 60_000, max: 40 }), aiGuard, ai);
 
   // Last-resort error handler. Without it, an unexpected error in a route

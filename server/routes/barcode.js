@@ -22,11 +22,13 @@ function createBarcodeRouter(db, { fetchImpl } = {}) {
     if (!code) return res.status(400).json({ error: 'That barcode does not look valid.' });
 
     // Already in the library? Answer without spending an outside request.
+    // An archived row doesn't count: the scan then offers the product fresh
+    // instead of reopening something the user put away.
     const existing = db
       .prepare(
         `SELECT id, name, brand_name, serving_size_text
            FROM label_ingredients
-          WHERE user_id = ? AND barcode = ?
+          WHERE user_id = ? AND barcode = ? AND COALESCE(is_archived, 0) = 0
           LIMIT 1`
       )
       .get(userId, code);
