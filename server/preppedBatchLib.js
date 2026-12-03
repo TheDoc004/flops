@@ -98,7 +98,7 @@ function applyBatchDelta(db, userId, batchId, gramsDelta) {
     const addMacros = restoreG / totalG;
     db.prepare(
       `UPDATE prepped_batches SET
-         remaining_weight_g = MIN(total_weight_g, remaining_weight_g + ?),
+         remaining_weight_g = MIN(total_weight_g, ROUND(remaining_weight_g + ?, 2)),
          remaining_calories = MIN(total_calories, remaining_calories + ?),
          remaining_protein_g = MIN(total_protein_g, remaining_protein_g + ?),
          remaining_carbs_g = MIN(total_carbs_g, remaining_carbs_g + ?),

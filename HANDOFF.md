@@ -27,6 +27,27 @@ _current-state_ companion to it.
 
 ## Recent changes (read this first)
 
+**One write path for meal log rows (2026-12-03, branch `refactor/log-entry-service`, builds on #44):**
+- `server/logEntries.js` is the only code that inserts, edits, soft-deletes or restores a
+  `log_entries` row: `insertEntry`, `updateEntry`, `softDeleteEntry`, `undeleteEntry`,
+  `softDeleteEntries`, plus `ensureQuickFoodRecipe` (the hidden backing recipe for one-off meals).
+  `routes/log.js`, `mcp/writes.js` (log_meal, update/delete_meal_entry, write_batch,
+  revert_mcp_write) and `/api/mcp-writes/bulk-delete` all call it. A test fails if a second
+  `INSERT INTO log_entries` appears in production code.
+- **Servings rule for prepped batches:** `ingredients_json` holds one serving's rows, so an entry
+  uses each batch row's grams × servings, exactly (0.5 servings uses half; no whole-serving floor),
+  rounded to 0.01 g. Insert charges it, delete refunds it, restore re-charges it, an edit refunds
+  the old usage and charges the new. `/custom` now charges × servings too (it used to charge one
+  serving and refund × servings). A refund skips a batch that no longer exists.
+- **Meal-prep uses** keep the app's rule: max(1, ceil(servings)) per entry; edits on the same
+  recipe move the difference; refunds cap at `max_uses`. Claude's deletes, reverts and the bulk
+  undo now refund/re-charge uses **and** batch grams (they used to skip batches; bulk undo skipped both).
+- `POST /api/log` and `/api/log/custom` reject servings that aren't a number > 0 and dates that
+  aren't a real `YYYY-MM-DD` with a JSON 400. `routes/log.js` resolves recipe nutrition in one
+  function (`resolveRecipeLogNutrition`) shared by POST and PUT.
+- Entries logged before this change at servings ≠ 1 with prepped-batch rows were charged under the
+  old floor; deleting one now refunds grams × servings. No data was changed.
+
 **UI polish 6/35 — Save as Recipe dialog at 390px (2026-10-26, branch `noggin/flops/polish-save-as-recipe-dialog-3-812d05-1`, awaiting ✅):**
 - Inline styles in `SaveMealAsRecipeDialog.jsx` replaced with scoped `.save-recipe-dialog` CSS
   classes appended at the end of `index.css`. Header row with title + 44px ✕ close button matching

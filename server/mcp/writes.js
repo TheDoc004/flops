@@ -31,6 +31,7 @@ const {
 const { isMassUnit, amountInBasisUnit, basisUnitFor } = require('../unitConvert');
 const { labelMicrosForRows, storedMicros } = require('../labelMicros');
 const { scheduleIngredientMicrosCompletion } = require('../ingredientMicros');
+const logEntries = require('../logEntries');
 
 const NUTRITION_SOURCES = new Set(['label', 'database', 'estimate']);
 const WEIGHT_BASES = new Set(['raw', 'cooked']);
@@ -355,82 +356,33 @@ function withIdempotency(db, userId, operationId, runFn) {
   return runFn();
 }
 
-// Limited-use (meal prep) accounting — mirrors routes/log.js so a container
-// logged through MCP counts down exactly like one logged in the app. A use is
-// charged to the log entry whose recipe_id is the limited recipe; soft-deleting
-// that entry hands the uses back (capped at max_uses), restoring it re-charges.
-const usesOf = servings => Math.max(1, Math.ceil(Number(servings) || 1));
+// Meal log rows go through ../logEntries, the same service the app's routes
+// use: it charges and refunds meal-prep uses (max(1, ceil(servings)) per
+// entry) and prepped-batch grams (per-serving rows × servings) on insert,
+// edit, delete and restore, so a meal behaves the same whichever side wrote it.
+const usesOf = logEntries.usesForServings;
+const { isLimitedRecipe, softDeleteEntry, undeleteEntry } = logEntries;
 
-function isLimitedRecipe(recipe) {
-  return recipe && recipe.recipe_kind === 'limited' && recipe.remaining_uses != null;
-}
-
-function consumeLimitedUses(db, userId, recipeId, servings) {
-  const need = usesOf(servings);
-  const r = db
-    .prepare(
-      `UPDATE recipes
-          SET remaining_uses = remaining_uses - ?,
-              is_archived = CASE WHEN remaining_uses - ? <= 0 THEN 1 ELSE is_archived END
-        WHERE id = ? AND user_id = ? AND recipe_kind = 'limited' AND remaining_uses IS NOT NULL
-          AND remaining_uses >= ?`
-    )
-    .run(need, need, recipeId, userId, need);
-  if (r.changes > 0) return;
-  const row = db
-    .prepare('SELECT recipe_kind, remaining_uses FROM recipes WHERE id = ? AND user_id = ?')
-    .get(recipeId, userId);
-  if (isLimitedRecipe(row)) {
-    throw Object.assign(
-      new Error(`Meal prep recipe #${recipeId} has ${row.remaining_uses} use(s) left; ${need} needed.`),
-      { code: 'LIMIT_USES' }
-    );
+/** A tool error for a meal prep or prepped batch that ran out, or null. */
+function outOfStockError(e) {
+  if (e?.code === 'LIMIT_USES') return { error: e.message, code: 'LIMIT_USES' };
+  if (e?.code === 'PREPPED_BATCH_EXHAUSTED') {
+    const name = e.batchName ? `"${e.batchName}"` : 'A prepped batch';
+    return { error: `${name} does not have enough left for this meal.`, code: e.code };
   }
+  if (e?.code === 'PREPPED_BATCH_NOT_FOUND') {
+    return { error: 'A prepped batch this meal uses was not found or is used up.', code: e.code };
+  }
+  return null;
 }
 
-function restoreLimitedUses(db, userId, recipeId, servings) {
-  const back = usesOf(servings);
-  // Un-archive only when exhausted (remaining 0) so a manually archived
-  // template stays archived. SET expressions read pre-update values.
-  db.prepare(
-    `UPDATE recipes
-        SET remaining_uses = CASE
-              WHEN max_uses IS NOT NULL THEN MIN(max_uses, remaining_uses + ?)
-              ELSE remaining_uses + ?
-            END,
-            is_archived = CASE WHEN remaining_uses <= 0 THEN 0 ELSE is_archived END
-      WHERE id = ? AND user_id = ? AND recipe_kind = 'limited' AND remaining_uses IS NOT NULL`
-  ).run(back, back, recipeId, userId);
-}
-
-function entryUsage(db, userId, entryId) {
-  return db
-    .prepare(`SELECT recipe_id, servings, COALESCE(is_deleted, 0) AS is_deleted FROM log_entries WHERE id = ? AND user_id = ?`)
-    .get(entryId, userId);
-}
-
-/** Soft-delete a log entry and hand its limited-recipe uses back. */
-function softDeleteEntry(db, userId, entryId) {
-  const e = entryUsage(db, userId, entryId);
-  if (!e || e.is_deleted) return;
-  db.prepare(`UPDATE log_entries SET is_deleted = 1 WHERE id = ? AND user_id = ?`).run(entryId, userId);
-  if (e.recipe_id != null) restoreLimitedUses(db, userId, e.recipe_id, e.servings);
-}
-
-/** Restore a soft-deleted log entry and re-charge its limited-recipe uses. */
-function undeleteEntry(db, userId, entryId) {
-  const e = entryUsage(db, userId, entryId);
-  if (!e || !e.is_deleted) return;
-  if (e.recipe_id != null) consumeLimitedUses(db, userId, e.recipe_id, e.servings);
-  db.prepare(`UPDATE log_entries SET is_deleted = 0 WHERE id = ? AND user_id = ?`).run(entryId, userId);
-}
-
-/** Run a write transaction, turning a LIMIT_USES throw into a tool error. */
+/** Run a write transaction, turning a meal prep / prepped batch shortfall into a tool error. */
 function runWriteTx(db, fn) {
   try {
     return db.transaction(fn)();
   } catch (e) {
-    if (e.code === 'LIMIT_USES') return { error: e.message, code: 'LIMIT_USES' };
+    const out = outOfStockError(e);
+    if (out) return out;
     throw e;
   }
 }
@@ -742,33 +694,6 @@ function sumItemMacros(resolved) {
   return totals;
 }
 
-function ensureQuickFoodRecipe(db, userId, name, macros) {
-  const existing = db
-    .prepare(
-      `SELECT id FROM recipes
-        WHERE user_id = ? AND COALESCE(is_quick_food, 0) = 1 AND lower(name) = lower(?) AND serving_size = '1 serving'
-        ORDER BY id ASC LIMIT 1`
-    )
-    .get(userId, name);
-  if (existing?.id) {
-    db.prepare(
-      `UPDATE recipes SET calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?,
-              ingredients = '[]', recipe_kind = 'permanent', is_archived = 0, meal_builder_meta = NULL, is_quick_food = 1
-        WHERE id = ? AND user_id = ?`
-    ).run(macros.calories, macros.protein_g, macros.carbs_g, macros.fat_g, macros.fiber_g, existing.id, userId);
-    return existing.id;
-  }
-  const r = db
-    .prepare(
-      `INSERT INTO recipes (
-         user_id, name, serving_size, calories, protein_g, carbs_g, fat_g, fiber_g,
-         ingredients, recipe_kind, remaining_uses, max_uses, is_archived, meal_builder_meta, is_quick_food
-       ) VALUES (?, ?, '1 serving', ?, ?, ?, ?, ?, '[]', 'permanent', NULL, NULL, 0, NULL, 1)`
-    )
-    .run(userId, name, macros.calories, macros.protein_g, macros.carbs_g, macros.fat_g, macros.fiber_g);
-  return r.lastInsertRowid;
-}
-
 function createLabelFromNewFood(db, userId, item) {
   const per100 = item.per_100g;
   // New meal foods use a 100g serving, so per-100g micros equal per-serving storage.
@@ -914,24 +839,27 @@ function insertRecipeWithChanges(db, userId, built, prep, addOnRows, nutrition_s
   const name = built.explicitName || !addOnRows.length
     ? (built.explicitName ? built.name : recipe.name)
     : `${recipe.name} + ${addOnRows.map(r => r.name).join(', ')}`;
-  const ins = db
-    .prepare(
-      `INSERT INTO log_entries (
-         user_id, recipe_id, date, time_min, servings, notes,
-         recipe_name, serving_size, recipe_calories, recipe_protein_g, recipe_carbs_g,
-         recipe_fat_g, recipe_fiber_g, recipe_is_quick_food, slot_selections_json,
-         ingredients_json, source, weight_basis, nutrition_source
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, 'mcp', ?, ?)`
-    )
-    .run(
-      userId, recipe.id, date, time_min, servings, meal_slot ? `slot:${meal_slot}` : null,
-      name, recipe.serving_size,
-      round(totals.calories / servings, 1), per(totals.protein_g), per(totals.carbs_g),
-      per(totals.fat_g), per(totals.fiber_g),
-      ingredientsJson, weight_basis, nutrition_source
-    );
-  if (prep.limited) consumeLimitedUses(db, userId, recipe.id, servings);
-  result.log_entry_ids.push(ins.lastInsertRowid);
+  const entryId = logEntries.insertEntry(db, userId, {
+    recipe_id: recipe.id,
+    date,
+    time_min,
+    servings,
+    notes: meal_slot ? `slot:${meal_slot}` : null,
+    recipe_name: name,
+    serving_size: recipe.serving_size,
+    recipe_calories: round(totals.calories / servings, 1),
+    recipe_protein_g: per(totals.protein_g),
+    recipe_carbs_g: per(totals.carbs_g),
+    recipe_fat_g: per(totals.fat_g),
+    recipe_fiber_g: per(totals.fiber_g),
+    recipe_is_quick_food: 0,
+    slot_selections_json: null,
+    ingredients_json: ingredientsJson,
+    source: 'mcp',
+    weight_basis,
+    nutrition_source,
+  });
+  result.log_entry_ids.push(entryId);
   return result;
 }
 
@@ -989,23 +917,27 @@ function insertMealFromResolved(db, userId, built) {
       .get(onlyRecipe.recipe_id, userId);
     if (!recipe) throw Object.assign(new Error('Recipe missing'), { code: 'RECIPE_GONE' });
     const ingredientsJson = recipeIngredientsSnapshotJson(db, userId, recipe, warnings);
-    const ins = db
-      .prepare(
-        `INSERT INTO log_entries (
-           user_id, recipe_id, date, time_min, servings, notes,
-           recipe_name, serving_size, recipe_calories, recipe_protein_g, recipe_carbs_g,
-           recipe_fat_g, recipe_fiber_g, recipe_is_quick_food, slot_selections_json,
-           ingredients_json, source, weight_basis, nutrition_source
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'mcp', ?, ?)`
-      )
-      .run(
-        userId, recipe.id, date, time_min, onlyRecipe.servings,
-        meal_slot ? `slot:${meal_slot}` : null, recipe.name, recipe.serving_size,
-        recipe.calories, recipe.protein_g, recipe.carbs_g, recipe.fat_g, recipe.fiber_g,
-        recipe.is_quick_food ? 1 : 0, ingredientsJson, weight_basis, onlyRecipe.nutrition_source
-      );
-    if (onlyRecipe.limited) consumeLimitedUses(db, userId, recipe.id, onlyRecipe.servings);
-    result.log_entry_ids.push(ins.lastInsertRowid);
+    const entryId = logEntries.insertEntry(db, userId, {
+      recipe_id: recipe.id,
+      date,
+      time_min,
+      servings: onlyRecipe.servings,
+      notes: meal_slot ? `slot:${meal_slot}` : null,
+      recipe_name: recipe.name,
+      serving_size: recipe.serving_size,
+      recipe_calories: recipe.calories,
+      recipe_protein_g: recipe.protein_g,
+      recipe_carbs_g: recipe.carbs_g,
+      recipe_fat_g: recipe.fat_g,
+      recipe_fiber_g: recipe.fiber_g,
+      recipe_is_quick_food: recipe.is_quick_food ? 1 : 0,
+      slot_selections_json: null,
+      ingredients_json: ingredientsJson,
+      source: 'mcp',
+      weight_basis,
+      nutrition_source: onlyRecipe.nutrition_source,
+    });
+    result.log_entry_ids.push(entryId);
     return result;
   }
 
@@ -1017,23 +949,29 @@ function insertMealFromResolved(db, userId, built) {
         ? 'estimate'
         : 'database';
 
-  const recipeId = ensureQuickFoodRecipe(db, userId, name, totals);
+  const recipeId = logEntries.ensureQuickFoodRecipe(db, userId, name, '1 serving', totals);
 
-  const ins = db
-    .prepare(
-      `INSERT INTO log_entries (
-         user_id, recipe_id, date, time_min, servings, notes,
-         recipe_name, serving_size, recipe_calories, recipe_protein_g, recipe_carbs_g,
-         recipe_fat_g, recipe_fiber_g, recipe_is_quick_food, slot_selections_json,
-         ingredients_json, source, weight_basis, nutrition_source
-       ) VALUES (?, ?, ?, ?, 1, ?, ?, '1 serving', ?, ?, ?, ?, ?, 1, NULL, ?, 'mcp', ?, ?)`
-    )
-    .run(
-      userId, recipeId, date, time_min, meal_slot ? `slot:${meal_slot}` : null, name,
-      totals.calories, totals.protein_g, totals.carbs_g, totals.fat_g, totals.fiber_g,
-      JSON.stringify(ingredientRows), weight_basis, nutrition_source
-    );
-  result.log_entry_ids.push(ins.lastInsertRowid);
+  const entryId = logEntries.insertEntry(db, userId, {
+    recipe_id: recipeId,
+    date,
+    time_min,
+    servings: 1,
+    notes: meal_slot ? `slot:${meal_slot}` : null,
+    recipe_name: name,
+    serving_size: '1 serving',
+    recipe_calories: totals.calories,
+    recipe_protein_g: totals.protein_g,
+    recipe_carbs_g: totals.carbs_g,
+    recipe_fat_g: totals.fat_g,
+    recipe_fiber_g: totals.fiber_g,
+    recipe_is_quick_food: 1,
+    slot_selections_json: null,
+    ingredients_json: JSON.stringify(ingredientRows),
+    source: 'mcp',
+    weight_basis,
+    nutrition_source,
+  });
+  result.log_entry_ids.push(entryId);
   return result;
 }
 
@@ -1567,10 +1505,13 @@ function updateMealEntry(db, userId, args = {}, { skipAudit = false } = {}) {
         return response;
       }
 
-      db.prepare(
-        `UPDATE log_entries SET date = ?, time_min = ?, notes = ?, recipe_name = ?, weight_basis = ?
-          WHERE id = ? AND user_id = ? AND COALESCE(is_deleted, 0) = 0`
-      ).run(date, time_min, meal_slot ? `slot:${meal_slot}` : null, name, weight_basis, id, userId);
+      logEntries.updateEntry(db, userId, id, {
+        date,
+        time_min,
+        notes: meal_slot ? `slot:${meal_slot}` : null,
+        recipe_name: name,
+        weight_basis,
+      });
       const after = fetchLogEntryById(db, userId, id);
       const result_row_ids = { log_entry_ids: [id] };
       const dayAfter = daySlice(reads.getDay(db, userId, date));
@@ -2816,54 +2757,6 @@ function writeBatch(db, userId, args = {}) {
   });
 }
 
-function restoreMealFromBefore(db, userId, before) {
-  if (!before || !before.date) {
-    throw Object.assign(new Error('Cannot restore meal — before snapshot incomplete'), { code: 'NO_BEFORE' });
-  }
-  const macros = before.per_serving || before.logged || {};
-  const calories = Number(macros.calories) || 0;
-  const protein_g = Number(macros.protein_g) || 0;
-  const carbs_g = Number(macros.carbs_g) || 0;
-  const fat_g = Number(macros.fat_g) || 0;
-  const fiber_g = macros.fiber_g == null ? null : Number(macros.fiber_g);
-  const name = before.recipe_name || 'Restored meal';
-  const recipeId = before.recipe_id
-    ? before.recipe_id
-    : ensureQuickFoodRecipe(db, userId, name, { calories, protein_g, carbs_g, fat_g, fiber_g });
-  const servings = Number(before.servings) || 1;
-  const ingredients_json = before.ingredients ? JSON.stringify(before.ingredients) : null;
-  const ins = db
-    .prepare(
-      `INSERT INTO log_entries (
-         user_id, recipe_id, date, time_min, servings, notes,
-         recipe_name, serving_size, recipe_calories, recipe_protein_g, recipe_carbs_g,
-         recipe_fat_g, recipe_fiber_g, recipe_is_quick_food, slot_selections_json,
-         ingredients_json, source, weight_basis, nutrition_source
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`
-    )
-    .run(
-      userId,
-      recipeId,
-      before.date,
-      before.time_min ?? null,
-      servings,
-      before.notes ?? null,
-      name,
-      before.serving_size || '1 serving',
-      calories,
-      protein_g,
-      carbs_g,
-      fat_g,
-      fiber_g,
-      before.is_quick_food ? 1 : 0,
-      ingredients_json,
-      before.source || 'mcp',
-      before.weight_basis || null,
-      before.nutrition_source || null
-    );
-  return ins.lastInsertRowid;
-}
-
 function revertOneResult(db, userId, result) {
   const op = result?.op;
   const ids = result?.result_row_ids || {};
@@ -3033,21 +2926,17 @@ function revertOneResult(db, userId, result) {
     if (ids.replaced_log_entry_id) {
       undeleteEntry(db, userId, ids.replaced_log_entry_id);
     } else if (result.before && !ids.replaced_log_entry_id) {
-      // Metadata-only update: restore fields on the same id
+      // Metadata-only update: restore fields on the same id. If the entry was
+      // deleted since, restoring it re-charges what it uses.
       const b = result.before;
-      db.prepare(
-        `UPDATE log_entries
-            SET date = ?, time_min = ?, notes = ?, recipe_name = ?, weight_basis = ?, is_deleted = 0
-          WHERE id = ? AND user_id = ?`
-      ).run(
-        b.date,
-        b.time_min ?? null,
-        b.notes ?? null,
-        b.recipe_name,
-        b.weight_basis || null,
-        b.id,
-        userId
-      );
+      undeleteEntry(db, userId, b.id);
+      logEntries.updateEntry(db, userId, b.id, {
+        date: b.date,
+        time_min: b.time_min ?? null,
+        notes: b.notes ?? null,
+        recipe_name: b.recipe_name,
+        weight_basis: b.weight_basis || null,
+      });
     }
     return;
   }
@@ -3137,9 +3026,9 @@ function revertMcpWrite(db, userId, args = {}) {
     });
     return run();
   } catch (e) {
-    if (e.code === 'NOT_REVERTIBLE' || e.code === 'LIMIT_USES') {
-      return { error: e.message, code: e.code };
-    }
+    if (e.code === 'NOT_REVERTIBLE') return { error: e.message, code: e.code };
+    const out = outOfStockError(e);
+    if (out) return out;
     return { error: e.message || 'Revert failed' };
   }
 }
@@ -3217,11 +3106,9 @@ function bulkDeleteMcpLogEntries(db, userId, ids) {
     .all(userId, ...list)
     .map(r => r.id);
   if (!owned.length) return { deleted: 0, skipped: list.length };
-  const ph2 = owned.map(() => '?').join(',');
-  const r = db
-    .prepare(`UPDATE log_entries SET is_deleted = 1 WHERE user_id = ? AND id IN (${ph2})`)
-    .run(userId, ...owned);
-  return { deleted: r.changes, ids: owned, soft_deleted: true };
+  // Through the service so meal-prep uses and prepped-batch grams come back.
+  const deleted = logEntries.softDeleteEntries(db, userId, owned);
+  return { deleted: deleted.length, ids: owned, soft_deleted: true };
 }
 
 function bulkDeleteMcpFoods(db, userId, ids) {
