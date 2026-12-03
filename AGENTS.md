@@ -84,8 +84,7 @@ server/
     log.js               — meal log
     goals.js             — versioned macro targets
     profile.js           — user profile + body weights
-    training.js          — schedule, overrides, daily context, feedback
-    workouts.js          — presets, exercise library, logs, progress
+    gym.js               — gym: exercises, templates, sessions, sets, progress
     labelIngredients.js  — ingredient library
 
 client/src/

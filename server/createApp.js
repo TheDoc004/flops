@@ -8,9 +8,7 @@ const { createRecipesRouter } = require('./routes/recipes');
 const { createLogRouter } = require('./routes/log');
 const { createGoalsRouter } = require('./routes/goals');
 const { createProfileRouter, createBodyWeightsRouter } = require('./routes/profile');
-const { createTrainingRouter } = require('./routes/training');
 const { createLabelIngredientsRouter } = require('./routes/labelIngredients');
-const { createWorkoutsRouter } = require('./routes/workouts');
 const { createGymRouter } = require('./routes/gym');
 const { createSupplementsRouter } = require('./routes/supplements');
 const { createAiRouter } = require('./routes/ai');
@@ -77,8 +75,6 @@ function createApp(db = createDb(process.env.DB_PATH || './nutrition.db'), opts 
   app.use('/api/profile', createProfileRouter(db));
   app.use('/api/body-weights', createBodyWeightsRouter(db));
   app.use('/api/diet-phases', createDietPhasesRouter(db));
-  app.use('/api/training', createTrainingRouter(db));
-  app.use('/api/workouts', createWorkoutsRouter(db));
   app.use('/api/gym', createGymRouter(db));
   app.use('/api/supplements', createSupplementsRouter(db, { aiGuard }));
   app.use('/api/barcode', createBarcodeRouter(db));
