@@ -11,6 +11,7 @@ const {
 const { searchSupplements, fetchSupplementLabel, DsldError } = require('../dsldService');
 const { doseMultiplier, scaleValues, describeDose, parseServingText } = require('../supplementDose');
 const { estimateSupplementMicros } = require('../supplementEstimateService');
+const { createAuthMiddleware } = require('../middleware/auth');
 
 function normalizeNumberOrZero(v, { min = 0 } = {}) {
   if (v === null || v === undefined || v === '') return 0;
@@ -141,7 +142,12 @@ function shapeRow(row, dayDoseQty) {
   };
 }
 
-function createSupplementsRouter(db) {
+/**
+ * @param {object} [opts]
+ * @param {Function} [opts.aiGuard] the monthly AI cap check for the AI routes
+ *   (scan-label, estimate); built from `db` when not passed in.
+ */
+function createSupplementsRouter(db, { aiGuard = createAuthMiddleware(db).aiGuard } = {}) {
   const router = express.Router();
 
   // --- Definitions ---------------------------------------------------------
@@ -319,7 +325,7 @@ function createSupplementsRouter(db) {
   // Scan a Supplement Facts photo → suggested { name, dose_text, macros, micros }.
   // The image arrives as a raw binary body (like /api/ai/transcribe) so it skips
   // the small global JSON limit. Nothing is stored — the client reviews first.
-  router.post('/scan-label', express.raw({ type: 'image/*', limit: '12mb' }), async (req, res) => {
+  router.post('/scan-label', aiGuard, express.raw({ type: 'image/*', limit: '12mb' }), async (req, res) => {
     if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
       return res.status(400).json({ error: 'No image received.' });
     }
@@ -366,7 +372,7 @@ function createSupplementsRouter(db) {
 
   // Fallback for products the database doesn't carry: estimate from the name.
   // Always an estimate — capped below label confidence by the service.
-  router.post('/estimate', async (req, res) => {
+  router.post('/estimate', aiGuard, async (req, res) => {
     const name = String(req.body?.name ?? '').trim();
     if (name.length < 2) return res.status(400).json({ error: 'Enter a supplement name.' });
     try {
