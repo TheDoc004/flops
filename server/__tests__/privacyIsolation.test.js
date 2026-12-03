@@ -328,6 +328,7 @@ describe('privacy isolation — MCP tools', () => {
       writes.updateSupplement(db, bob.id, { supplement_id: A.supplementId, dose_text: 'pwned' }),
       writes.updateSupplement(db, bob.id, { supplement_id: A.supplementId, taken: false, taken_date: DAY }),
       writes.updateRecipe(db, bob.id, { recipe_id: A.recipeId, name: 'pwned' }),
+      writes.createRecipe(db, bob.id, { name: 'pwned', lines: [{ label_ingredient_id: A.foodId, quantity_g: 100 }] }),
       writes.updateDietPhase(db, bob.id, { diet_phase_id: A.phaseId, label: 'pwned' }),
       writes.deleteDietPhase(db, bob.id, { diet_phase_id: A.phaseId }),
     ];

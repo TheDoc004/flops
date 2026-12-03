@@ -222,3 +222,167 @@ describe('log_meal recipe adjust + get_recipe', () => {
     expect(db.prepare('SELECT calories FROM recipes WHERE id = ?').get(wombo).calories).toBe(488);
   });
 });
+
+describe('create_recipe', () => {
+  let app;
+  let db;
+  let userId;
+  let ids;
+  let wombo;
+  const prevToken = process.env.MCP_API_TOKEN;
+  const prevUser = process.env.MCP_USER_ID;
+
+  const food = (name, gps, cal, p, c, f) =>
+    db.prepare(
+      `INSERT INTO label_ingredients (user_id, name, serving_size_text, grams_per_serving,
+         calories, protein_g, carbs_g, fat_g, micros_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(userId, name, `${gps} g`, gps, cal, p, c, f,
+      JSON.stringify({ micros: { potassium_mg: 100 }, confidence: 'medium' })).lastInsertRowid;
+
+  beforeEach(() => {
+    ({ app, db } = buildTestApp());
+    userId = createUser(db, 'owner@mcp.test').id;
+    process.env.MCP_API_TOKEN = 'test-mcp-secret-token';
+    delete process.env.MCP_USER_ID;
+    ids = {
+      yogurt: food('Greek yogurt', 100, 60, 10, 4, 0),
+      bread: food('Sourdough', 100, 200, 8, 40, 0),
+    };
+    ids.eggs = db.prepare(
+      `INSERT INTO label_ingredients (user_id, name, serving_size_text, calories, protein_g, carbs_g, fat_g,
+         tracking_type, unit_name, serving_quantity, grams_per_unit)
+       VALUES (?, 'eggs', '1 egg', 70, 6, 0.5, 5, 'unit', 'egg', 1, 50)`
+    ).run(userId).lastInsertRowid;
+    wombo = db.prepare(
+      `INSERT INTO recipes (user_id, name, serving_size, calories, protein_g, carbs_g, fat_g, fiber_g, ingredients, recipe_kind)
+       VALUES (?, 'Wombo Combo', '1 meal', 488, 28, 112, 0, 0, '[]', 'permanent')`
+    ).run(userId).lastInsertRowid;
+  });
+
+  afterEach(() => {
+    if (prevToken === undefined) delete process.env.MCP_API_TOKEN;
+    else process.env.MCP_API_TOKEN = prevToken;
+    if (prevUser === undefined) delete process.env.MCP_USER_ID;
+    else process.env.MCP_USER_ID = prevUser;
+  });
+
+  const call = async (name, args) => {
+    const res = await request(app)
+      .post('/mcp')
+      .set('Authorization', 'Bearer test-mcp-secret-token')
+      .set('Accept', 'application/json, text/event-stream')
+      .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+    const result = res.body.result;
+    return { isError: !!result?.isError, body: JSON.parse(result?.content?.[0]?.text || 'null') };
+  };
+
+  const lines = () => [
+    { label_ingredient_id: ids.eggs, quantity: 2, unit: 'egg' },
+    { label_ingredient_id: ids.yogurt, quantity_g: 150 },
+  ];
+  const womboRow = () => db.prepare('SELECT * FROM recipes WHERE id = ?').get(wombo);
+
+  it('saves a permanent recipe like the Meal Builder, macros from the library, findable by search', async () => {
+    const before = womboRow();
+    const { isError, body } = await call('create_recipe', { name: 'Egg yogurt bowl', lines: lines() });
+    expect(isError).toBe(false);
+    // 2 eggs 140 kcal / 12P / 1C / 10F + yogurt 150 g 90 / 15P / 6C / 0F
+    expect(body.per_serving).toMatchObject({ calories: 230, protein_g: 27, carbs_g: 7, fat_g: 10 });
+    expect(body.lines.map(l => [l.name, l.amount, l.unit])).toEqual([['eggs', 2, 'egg'], ['Greek yogurt', 150, 'g']]);
+    expect(body.audit_id).toEqual(expect.any(Number));
+
+    const row = db.prepare('SELECT * FROM recipes WHERE id = ?').get(body.recipe_id);
+    expect(row).toMatchObject({
+      user_id: userId, name: 'Egg yogurt bowl', serving_size: '1 meal', recipe_kind: 'permanent',
+      remaining_uses: null, max_uses: null, is_archived: 0, is_quick_food: 0, is_deleted: 0, calories: 230,
+    });
+    expect(JSON.parse(row.meal_builder_meta)).toEqual({ source: 'mcp_recipe' });
+    expect(JSON.parse(row.ingredients)).toEqual([
+      { kind: 'ingredient', name: 'eggs', amount: '2', unit: 'egg', label_ingredient_id: ids.eggs },
+      { kind: 'ingredient', name: 'Greek yogurt', amount: '150', unit: 'g', label_ingredient_id: ids.yogurt },
+    ]);
+    expect(reads.searchRecipes(db, userId, 'bowl').map(r => r.id)).toContain(body.recipe_id);
+    const got = (await call('get_recipe', { recipe_id: body.recipe_id })).body;
+    expect(got.per_serving.calories).toBe(230);
+    expect(womboRow()).toEqual(before);
+
+    // Loggable like any saved recipe
+    const logged = writes.logMeal(db, userId, {
+      date: '2026-12-02', weight_basis: 'raw',
+      items: [{ recipe_id: body.recipe_id, servings: 1, nutrition_source: 'database' }],
+    });
+    expect(logged.entry.logged.calories).toBe(230);
+  });
+
+  it('refuses unknown params (top level and per line) and bad lines, writing nothing', () => {
+    const count = () => db.prepare('SELECT COUNT(*) AS n FROM recipes').get().n;
+    const n0 = count();
+    expect(writes.createRecipe(db, userId, { name: 'x', lines: lines(), servings: 2 }).code).toBe('UNKNOWN_PARAM');
+    expect(writes.createRecipe(db, userId, {
+      name: 'x', lines: [{ label_ingredient_id: ids.yogurt, quantity_g: 10, nutrition_source: 'label' }],
+    }).code).toBe('UNKNOWN_PARAM');
+    expect(writes.createRecipe(db, userId, { name: ' ', lines: lines() }).error).toMatch(/name/);
+    expect(writes.createRecipe(db, userId, { name: 'x', lines: [] }).error).toMatch(/lines/);
+    expect(writes.createRecipe(db, userId, { name: 'x', lines: [{ label_ingredient_id: 99999, quantity_g: 10 }] }).error)
+      .toMatch(/not found/);
+    expect(writes.createRecipe(db, userId, {
+      name: 'x', lines: [{ label_ingredient_id: ids.yogurt, quantity_g: 10, quantity: 1 }],
+    }).error).toMatch(/quantity_g, or quantity/);
+    expect(writes.createRecipe(db, userId, {
+      name: 'x', lines: [{ label_ingredient_id: ids.yogurt, quantity: 1, unit: 'cup' }],
+    }).code).toBe('UNIT_NOT_CONVERTIBLE');
+    expect(count()).toBe(n0);
+  });
+
+  it('is idempotent on operation_id and warns on a duplicate name', () => {
+    const a = writes.createRecipe(db, userId, { name: 'Bowl', lines: lines(), operation_id: 'op-1' });
+    const b = writes.createRecipe(db, userId, { name: 'Bowl', lines: lines(), operation_id: 'op-1' });
+    expect(b.recipe_id).toBe(a.recipe_id);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM recipes WHERE name = 'Bowl'").get().n).toBe(1);
+    const c = writes.createRecipe(db, userId, { name: 'bowl', lines: lines() });
+    expect(c.recipe_id).not.toBe(a.recipe_id);
+    expect(c.warnings.join(' ')).toMatch(/already exists/);
+  });
+
+  it('revert soft-deletes it; past logs keep their copy', async () => {
+    const { body } = await call('create_recipe', { name: 'Egg yogurt bowl', lines: lines() });
+    const logged = writes.logMeal(db, userId, {
+      date: '2026-12-02', weight_basis: 'raw',
+      items: [{ recipe_id: body.recipe_id, servings: 1, nutrition_source: 'database' }],
+    });
+    const rev = await call('revert_mcp_write', { audit_id: body.audit_id });
+    expect(rev.isError).toBe(false);
+    expect(db.prepare('SELECT is_deleted FROM recipes WHERE id = ?').get(body.recipe_id).is_deleted).toBe(1);
+    expect(reads.searchRecipes(db, userId, 'bowl')).toEqual([]);
+    const entry = db.prepare('SELECT recipe_calories, is_deleted FROM log_entries WHERE id = ?').get(logged.entry.id);
+    expect(entry).toMatchObject({ recipe_calories: 230, is_deleted: 0 });
+  });
+
+  it('works inside write_batch, rolls back with the batch, and reverts with it', async () => {
+    const { isError, body } = await call('write_batch', {
+      operations: [
+        { op: 'update_recipe', recipe_id: wombo, lines: [{ label_ingredient_id: ids.bread, quantity_g: 100 }] },
+        { op: 'create_recipe', name: 'Batch bowl', lines: [{ label_ingredient_id: ids.yogurt, quantity_g: 200 }] },
+      ],
+    });
+    expect(isError).toBe(false);
+    const created = body.results.find(r => r.op === 'create_recipe');
+    expect(created.per_serving.calories).toBe(120);
+    expect(body.result_row_ids.recipe_ids).toEqual([wombo, created.recipe_id]);
+
+    const failed = writes.writeBatch(db, userId, {
+      operations: [
+        { op: 'create_recipe', name: 'Doomed bowl', lines: [{ label_ingredient_id: ids.yogurt, quantity_g: 50 }] },
+        { op: 'create_recipe', name: 'Bad', lines: [{ label_ingredient_id: 99999, quantity_g: 1 }] },
+      ],
+    });
+    expect(failed.error).toMatch(/operations\[1\]/);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM recipes WHERE name = 'Doomed bowl'").get().n).toBe(0);
+
+    const rev = await call('revert_mcp_write', { audit_id: body.audit_id });
+    expect(rev.isError).toBe(false);
+    expect(db.prepare('SELECT is_deleted FROM recipes WHERE id = ?').get(created.recipe_id).is_deleted).toBe(1);
+    expect(womboRow().calories).toBe(488);
+  });
+});

@@ -112,6 +112,7 @@ describe('MCP /mcp auth', () => {
         'search_recipes',
         'get_recipe',
         'update_recipe',
+        'create_recipe',
         'search_ingredients',
         'get_ingredient',
         'list_supplements',
