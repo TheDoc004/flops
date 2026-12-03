@@ -264,7 +264,7 @@ function createLogRouter(db) {
    * (is_quick_food=1) backing recipe so it appears in the daily log/history but
    * NEVER in the Recipe Library. Deduped by name so repeats don't pile up.
    */
-  router.post('/custom', async (req, res) => {
+  router.post('/custom', (req, res) => {
     const userId = uid(req);
     const date = normalizeIsoDate(req.body?.date);
     if (!date) return res.status(400).json({ error: 'date is required (YYYY-MM-DD)' });
@@ -439,7 +439,7 @@ function createLogRouter(db) {
     res.status(400).json({ error: 'Provide ?date=YYYY-MM-DD or ?start=YYYY-MM-DD&end=YYYY-MM-DD' });
   });
 
-  router.post('/', async (req, res) => {
+  router.post('/', (req, res) => {
     const userId = uid(req);
     const { recipe_id, date, time_min, servings, notes, slot_selections, log_slot_customizations, ingredients } = req.body;
     if (!recipe_id || !date || servings == null) {
@@ -590,7 +590,7 @@ function createLogRouter(db) {
    * Update an existing entry (used for editing past days).
    * Date is intentionally not editable here to avoid accidental day moves.
    */
-  router.put('/:id', async (req, res) => {
+  router.put('/:id', (req, res) => {
     const userId = uid(req);
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {

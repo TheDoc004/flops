@@ -91,6 +91,19 @@ function createApp(db = createDb(process.env.DB_PATH || './nutrition.db'), opts 
   const ai = createAiRouter();
   app.use('/api/ai', rateLimit({ windowMs: 60_000, max: 40 }), aiGuard, ai);
 
+  // Last-resort error handler. Without it, an unexpected error in a route
+  // falls through to Express's default HTML page, and a rejected promise from
+  // an async handler can take the whole process down. Always answer in JSON.
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, req, res, next) => {
+    const status = Number(err?.status || err?.statusCode) || 500;
+    if (status >= 500) console.error(`[error] ${req.method} ${req.originalUrl}`, err);
+    if (res.headersSent) return;
+    res.status(status).json({
+      error: status >= 500 ? 'Something went wrong.' : (err?.expose === false ? 'Bad request' : err?.message || 'Bad request'),
+    });
+  });
+
   app.locals.db = db;
   return app;
 }

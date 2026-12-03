@@ -16,7 +16,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Gate: the server test suite must pass before anything is deployed.
+  test:
+    uses: ./.github/workflows/server-tests.yml
+
   deploy:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
