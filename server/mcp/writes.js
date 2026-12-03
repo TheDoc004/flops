@@ -41,6 +41,8 @@ const OPS = {
   log_meal: 'log_meal',
   add_food_item: 'add_food_item',
   update_food_item: 'update_food_item',
+  archive_food_item: 'archive_food_item',
+  unarchive_food_item: 'unarchive_food_item',
   update_meal_entry: 'update_meal_entry',
   delete_meal_entry: 'delete_meal_entry',
   update_supplement: 'update_supplement',
@@ -73,6 +75,8 @@ const WRITE_ALLOWED_KEYS = {
     'calories', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g', 'nutrition_source', 'weight_basis',
     'micros', 'micros_per_100g', 'micros_confidence', 'operation_id', 'servings_per_container', 'grams_per_ml',
   ]),
+  [OPS.archive_food_item]: new Set(['op', 'label_ingredient_id', 'operation_id']),
+  [OPS.unarchive_food_item]: new Set(['op', 'label_ingredient_id', 'operation_id']),
   [OPS.update_meal_entry]: new Set([
     'op', 'log_entry_id', 'date', 'name', 'meal_slot', 'time_min', 'weight_basis', 'items', 'operation_id',
   ]),
@@ -221,7 +225,7 @@ function searchSimilarIngredients(db, userId, name, { limit = 8 } = {}) {
       `SELECT id, name, brand_name, serving_size_text, grams_per_serving,
               calories, protein_g, carbs_g, fat_g, created_via, nutrition_source
          FROM label_ingredients
-        WHERE user_id = ?
+        WHERE user_id = ? AND COALESCE(is_archived, 0) = 0
         ORDER BY use_count DESC, id DESC
         LIMIT 500`
     )
@@ -239,11 +243,17 @@ function normalizeLooseIncludes(a, b) {
   return s.includes(t) || t.includes(s);
 }
 
+function archivedFoodWarning(row) {
+  return `"${row.name}" (#${row.id}) is archived in the library; used anyway. ` +
+    'unarchive_food_item puts it back in search.';
+}
+
 function loadLibraryForDupCheck(db, userId) {
   return db
     .prepare(
       `SELECT id, name, brand_name, serving_size_text, grams_per_serving,
-              calories, protein_g, carbs_g, fat_g, created_via, nutrition_source
+              calories, protein_g, carbs_g, fat_g, created_via, nutrition_source,
+              COALESCE(is_archived, 0) AS is_archived
          FROM label_ingredients WHERE user_id = ? LIMIT 500`
     )
     .all(userId);
@@ -489,11 +499,15 @@ function resolveMealItem(db, userId, item, mealWeightBasis, index, refMap) {
     const row = db
       .prepare(
         `SELECT id, name, grams_per_serving, calories, protein_g, carbs_g, fat_g, fiber_g,
-                micros_json, weight_basis, tracking_type, unit_name, serving_quantity, grams_per_unit, grams_per_ml
+                micros_json, weight_basis, tracking_type, unit_name, serving_quantity, grams_per_unit, grams_per_ml,
+                COALESCE(is_archived, 0) AS is_archived
            FROM label_ingredients WHERE id = ? AND user_id = ?`
       )
       .get(id, userId);
     if (!row) return { error: `items[${index}]: label_ingredient_id ${id} not found` };
+    // Archived only hides a food from search; using it by id still works, so a
+    // meal that names one is logged, never refused.
+    if (row.is_archived) warnings.push(archivedFoodWarning(row));
     // An amount is grams (quantity_g) or a count/measure in a unit (quantity + unit).
     const hasGrams = working?.quantity_g != null;
     const hasQty = working?.quantity != null;
@@ -1170,9 +1184,13 @@ function addFoodItem(db, userId, args = {}, { skipAudit = false, refMap = null }
     const density = normalizeGramsPerMl(args.grams_per_ml);
     if (density.error) return { error: density.error };
     const library = loadLibraryForDupCheck(db, userId);
-    const duplicates = findDuplicateMatches(library, name, {
+    const matches = findDuplicateMatches(library, name, {
       threshold: DUPLICATE_SIMILARITY_THRESHOLD,
     });
+    // Archived rows don't block a new food (archiving is how an old version is
+    // put away), but they are named so an unarchive can be chosen instead.
+    const duplicates = matches.filter(m => !m.is_archived).map(({ is_archived, ...m }) => m);
+    const archivedMatches = matches.filter(m => m.is_archived);
     if (duplicates.length && !args.allow_duplicate) {
       return {
         error:
@@ -1201,6 +1219,12 @@ function addFoodItem(db, userId, args = {}, { skipAudit = false, refMap = null }
       warnings.push(`Created despite ${duplicates.length} similar name(s) (allow_duplicate=true).`);
     } else if (similar.length) {
       warnings.push(`Found ${similar.length} somewhat similar library item(s) for "${name}".`);
+    }
+    for (const m of archivedMatches.slice(0, 3)) {
+      warnings.push(
+        `An archived library item is similar: "${m.name}" (#${m.id}). ` +
+        'If it is the same food, unarchive_food_item it instead of keeping two.'
+      );
     }
     const scale = grams_per_serving / 100;
     const servingMacros = {
@@ -1431,6 +1455,57 @@ function updateFoodItem(db, userId, args = {}, { skipAudit = false } = {}) {
   });
 }
 
+/**
+ * archive_food_item / unarchive_food_item. Archived rows drop out of
+ * search_ingredients and the similar-food suggestions; recipes, meal preps and
+ * logged meals that use one keep reading it by id, and it can still be logged
+ * by id. Only the flag changes, so revert just flips it back.
+ */
+function setFoodArchived(db, userId, args, archived, { skipAudit = false } = {}) {
+  const op = archived ? OPS.archive_food_item : OPS.unarchive_food_item;
+  const badKeys = rejectUnknownArgs(args, op);
+  if (badKeys) return badKeys;
+  const operationId = args.operation_id ? String(args.operation_id).trim() : null;
+  return withIdempotency(db, userId, operationId, () => {
+    const id = Number(args.label_ingredient_id);
+    if (!Number.isInteger(id) || id <= 0) return { error: 'label_ingredient_id is required' };
+    const row = db
+      .prepare('SELECT id, name, COALESCE(is_archived, 0) AS is_archived FROM label_ingredients WHERE id = ? AND user_id = ?')
+      .get(id, userId);
+    if (!row) return { error: `label_ingredient_id ${id} not found` };
+    const before = { id, name: row.name, is_archived: !!row.is_archived };
+    const after = { ...before, is_archived: archived };
+
+    const doWrite = () => {
+      db.prepare('UPDATE label_ingredients SET is_archived = ? WHERE id = ? AND user_id = ?')
+        .run(archived ? 1 : 0, id, userId);
+      const result_row_ids = { label_ingredient_ids: [id] };
+      const response = {
+        op,
+        label_ingredient_id: id,
+        name: row.name,
+        is_archived: archived,
+        // Kept on the response too: a write_batch revert reads its steps from it.
+        was_archived: before.is_archived,
+        ...(before.is_archived === archived ? { no_change: true } : {}),
+        result_row_ids,
+        warnings: [],
+        source: 'mcp',
+      };
+      if (!skipAudit) {
+        response.audit_id = recordAudit(db, userId, {
+          op, operationId, before, after, result_row_ids, warnings: [], response,
+        });
+      }
+      return response;
+    };
+    return skipAudit ? doWrite() : db.transaction(doWrite)();
+  });
+}
+
+const archiveFoodItem = (db, userId, args = {}, opts = {}) => setFoodArchived(db, userId, args, true, opts);
+const unarchiveFoodItem = (db, userId, args = {}, opts = {}) => setFoodArchived(db, userId, args, false, opts);
+
 function updateMealEntry(db, userId, args = {}, { skipAudit = false } = {}) {
   const badKeys = rejectUnknownArgs(args, OPS.update_meal_entry);
   if (badKeys) return badKeys;
@@ -1601,6 +1676,7 @@ const RECIPE_LINE_KEYS = new Set(['label_ingredient_id', 'quantity_g', 'quantity
 function resolveRecipeLines(db, userId, lines) {
   const getIng = db.prepare('SELECT * FROM label_ingredients WHERE id = ? AND user_id = ?');
   const raw = [];
+  const archivedWarnings = [];
   for (const [i, l] of lines.entries()) {
     if (!l || typeof l !== 'object' || Array.isArray(l)) return { error: `lines[${i}] must be an object` };
     const unknown = Object.keys(l).filter(k => !RECIPE_LINE_KEYS.has(k));
@@ -1620,6 +1696,7 @@ function resolveRecipeLines(db, userId, lines) {
     if (!Number.isFinite(amount) || amount <= 0) return { error: `lines[${i}]: amount must be a positive number` };
     const unit = hasGrams ? 'g' : (l.unit != null && l.unit !== '' ? String(l.unit) : displayUnitForIngredient(ing));
     raw.push({ name: ing.name, amount, unit, label_ingredient_id: lid });
+    if (ing.is_archived) archivedWarnings.push(archivedFoodWarning(ing));
   }
   let receipt;
   try {
@@ -1637,7 +1714,7 @@ function resolveRecipeLines(db, userId, lines) {
     unit: r.unit,
     label_ingredient_id: r.label_ingredient_id,
   }));
-  return { receipt, ingredients };
+  return { receipt, ingredients, archivedWarnings };
 }
 
 function receiptLinesOut(receipt) {
@@ -1927,6 +2004,7 @@ function createRecipe(db, userId, args = {}, { skipAudit = false } = {}) {
       receipt.rows.map(r => ({ name: r.name, quantity_g: r.unit === 'g' ? Number(r.amount) : null }))
     ));
     warnings.push(...droppedMicrosWarnings(db, userId, ingredients));
+    warnings.push(...resolvedLines.archivedWarnings);
 
     const doWrite = () => {
       const meta = { source: MCP_RECIPE_SOURCE };
@@ -2697,6 +2775,10 @@ function writeBatch(db, userId, args = {}) {
             result = logMeal(db, userId, step, { skipAudit: true, refMap });
           } else if (op === OPS.update_food_item) {
             result = updateFoodItem(db, userId, step, { skipAudit: true });
+          } else if (op === OPS.archive_food_item) {
+            result = archiveFoodItem(db, userId, step, { skipAudit: true });
+          } else if (op === OPS.unarchive_food_item) {
+            result = unarchiveFoodItem(db, userId, step, { skipAudit: true });
           } else if (op === OPS.update_meal_entry) {
             result = updateMealEntry(db, userId, step, { skipAudit: true });
           } else if (op === OPS.delete_meal_entry) {
@@ -2868,6 +2950,27 @@ function revertOneResult(db, userId, result) {
     } else {
       db.prepare('DELETE FROM body_weights WHERE user_id = ? AND date = ?').run(userId, date);
     }
+    return;
+  }
+  if (op === OPS.archive_food_item || op === OPS.unarchive_food_item) {
+    const id = Number(result.before?.id ?? result.label_ingredient_id ?? ids.label_ingredient_ids?.[0]);
+    const wrote = result.after ? !!result.after.is_archived : op === OPS.archive_food_item;
+    const prev = result.before ? !!result.before.is_archived : !!result.was_archived;
+    const cur = db
+      .prepare('SELECT COALESCE(is_archived, 0) AS is_archived FROM label_ingredients WHERE id = ? AND user_id = ?')
+      .get(id, userId);
+    if (!cur) {
+      throw Object.assign(new Error(`Ingredient #${id} no longer exists; not reverting.`), { code: 'NOT_REVERTIBLE' });
+    }
+    // Undo only what MCP wrote: if it was flipped again since (in the app),
+    // leave the newer state alone.
+    if (!!cur.is_archived !== wrote) {
+      throw Object.assign(
+        new Error(`Ingredient #${id} was ${cur.is_archived ? 'archived' : 'unarchived'} after this MCP write; not reverting.`),
+        { code: 'NOT_REVERTIBLE' }
+      );
+    }
+    db.prepare('UPDATE label_ingredients SET is_archived = ? WHERE id = ? AND user_id = ?').run(prev ? 1 : 0, id, userId);
     return;
   }
   if (op === OPS.update_food_item && result.before) {
@@ -3243,6 +3346,8 @@ module.exports = {
   logMeal,
   addFoodItem,
   updateFoodItem,
+  archiveFoodItem,
+  unarchiveFoodItem,
   updateMealEntry,
   deleteMealEntry,
   updateSupplement,

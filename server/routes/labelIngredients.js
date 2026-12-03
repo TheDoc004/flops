@@ -56,6 +56,34 @@ function resolveTrackingType(body) {
 function createLabelIngredientsRouter(db) {
   const router = express.Router();
 
+  // The row as an edit returns it (no photo blob, has_photo instead).
+  const savedRow = (id, userId) =>
+    db.prepare(
+      `SELECT id, user_id, name, base_label, brand_name, serving_size_text, grams_per_serving, calories, protein_g, carbs_g, fat_g, fiber_g,
+              source_type, use_count, last_used_at, barcode, micros_json, tracking_type, unit_name, serving_quantity, grams_per_unit, servings_per_container, grams_per_ml,
+              CASE WHEN photo_data_uri IS NOT NULL AND LENGTH(photo_data_uri) > 0 THEN 1 ELSE 0 END AS has_photo,
+              COALESCE(is_archived, 0) AS is_archived
+       FROM label_ingredients WHERE id = ? AND user_id = ?`
+    ).get(id, userId);
+
+  /**
+   * Archive hides a row from pickers and search; everything that already points
+   * at it (recipes, meal preps, logged meals) keeps reading it by id. The list
+   * below still returns archived rows, flagged, because the log, meal-builder and
+   * meal-prep screens look recipe lines up by id in it — dropping them there
+   * would break logging a recipe that uses one. Hiding is the client's job.
+   */
+  const setArchived = archived => (req, res) => {
+    const userId = uid(req);
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid id' });
+    const r = db
+      .prepare('UPDATE label_ingredients SET is_archived = ? WHERE id = ? AND user_id = ?')
+      .run(archived ? 1 : 0, id, userId);
+    if (r.changes === 0) return res.status(404).json({ error: 'Not found' });
+    res.json(savedRow(id, userId));
+  };
+
   router.get('/', (req, res) => {
     const userId = uid(req);
     const rows = db
@@ -63,7 +91,8 @@ function createLabelIngredientsRouter(db) {
         `SELECT id, user_id, name, base_label, brand_name, serving_size_text, grams_per_serving, calories, protein_g, carbs_g, fat_g, fiber_g,
                 source_type, use_count, last_used_at, barcode, micros_json,
                 tracking_type, unit_name, serving_quantity, grams_per_unit, servings_per_container, grams_per_ml,
-                CASE WHEN photo_data_uri IS NOT NULL AND LENGTH(photo_data_uri) > 0 THEN 1 ELSE 0 END AS has_photo
+                CASE WHEN photo_data_uri IS NOT NULL AND LENGTH(photo_data_uri) > 0 THEN 1 ELSE 0 END AS has_photo,
+                COALESCE(is_archived, 0) AS is_archived
          FROM label_ingredients WHERE user_id = ? ORDER BY name`
       )
       .all(userId);
@@ -78,7 +107,8 @@ function createLabelIngredientsRouter(db) {
       .prepare(
         `SELECT id, user_id, name, base_label, brand_name, serving_size_text, grams_per_serving, calories, protein_g, carbs_g, fat_g, fiber_g, photo_data_uri,
                 source_type, use_count, last_used_at, barcode, micros_json,
-                tracking_type, unit_name, serving_quantity, grams_per_unit, servings_per_container, grams_per_ml
+                tracking_type, unit_name, serving_quantity, grams_per_unit, servings_per_container, grams_per_ml,
+                COALESCE(is_archived, 0) AS is_archived
          FROM label_ingredients WHERE id = ? AND user_id = ?`
       )
       .get(id, userId);
@@ -168,7 +198,8 @@ function createLabelIngredientsRouter(db) {
       .prepare(
         `SELECT id, user_id, name, base_label, brand_name, serving_size_text, grams_per_serving, calories, protein_g, carbs_g, fat_g, fiber_g,
                 source_type, use_count, last_used_at, barcode, micros_json, tracking_type, unit_name, serving_quantity, grams_per_unit, servings_per_container, grams_per_ml,
-                CASE WHEN photo_data_uri IS NOT NULL AND LENGTH(photo_data_uri) > 0 THEN 1 ELSE 0 END AS has_photo
+                CASE WHEN photo_data_uri IS NOT NULL AND LENGTH(photo_data_uri) > 0 THEN 1 ELSE 0 END AS has_photo,
+                COALESCE(is_archived, 0) AS is_archived
          FROM label_ingredients WHERE id = ?`
       )
       .get(r.lastInsertRowid);
@@ -256,12 +287,7 @@ function createLabelIngredientsRouter(db) {
     // now holds (sent with this edit or kept from before).
     fillMacroFiberFromMicros(db, userId, id);
 
-    const row = db.prepare(
-      `SELECT id, user_id, name, base_label, brand_name, serving_size_text, grams_per_serving, calories, protein_g, carbs_g, fat_g, fiber_g,
-              source_type, use_count, last_used_at, barcode, micros_json, tracking_type, unit_name, serving_quantity, grams_per_unit, servings_per_container, grams_per_ml,
-              CASE WHEN photo_data_uri IS NOT NULL AND LENGTH(photo_data_uri) > 0 THEN 1 ELSE 0 END AS has_photo
-       FROM label_ingredients WHERE id = ? AND user_id = ?`
-    ).get(id, userId);
+    const row = savedRow(id, userId);
     scheduleIngredientMicrosCompletion(db, userId, id);
     res.json(row);
   });
@@ -294,6 +320,9 @@ function createLabelIngredientsRouter(db) {
     const changed = run();
     res.json({ updated: changed, ids: clean, last_used_at: now });
   });
+
+  router.post('/:id/archive', setArchived(true));
+  router.post('/:id/unarchive', setArchived(false));
 
   router.delete('/:id', (req, res) => {
     const userId = uid(req);

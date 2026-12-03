@@ -214,6 +214,15 @@ function repairMcpRecipeEntrySnapshots(db) {
 const BASELINE_VERSION = 1;
 const MIGRATIONS = [
   // { version: 2, name: 'example', up(db) { addColumnIfMissing(db, 'recipes', 'example', 'TEXT'); } },
+  {
+    // Archive hides a library row from pickers and search without breaking the
+    // recipes and meals that still point at it. Schema only: every row starts unarchived.
+    version: 2,
+    name: 'label_ingredients_is_archived',
+    up(db) {
+      addColumnIfMissing(db, 'label_ingredients', 'is_archived', 'INTEGER NOT NULL DEFAULT 0');
+    },
+  },
 ];
 const SCHEMA_VERSION = MIGRATIONS.reduce((v, m) => Math.max(v, m.version), BASELINE_VERSION);
 

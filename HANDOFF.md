@@ -1,5 +1,6 @@
 # FLOPS — Handoff / Current State
 
+_Last updated: 2026-12-03 (archive for ingredient-library rows)_
 _Last updated: 2026-12-03 (per-user MCP connector keys; Connect your AI page; MCP instructions; AI logger free allowance)_
 _Last updated: 2026-11-23 (MCP `update_goals` reviewed + end-to-end MCP tests; grams_per_serving micros-rescale bug investigated + audit script; update_food_item `no_change` flag + diff/revert tests; diet-phase calendar badges; MCP batch search + compact write responses; ingredient density `grams_per_ml`; trimmed food-update responses; search ranking; rounded totals; trimmed meal-write responses; meal prep add-ons; recipe adjust + get_recipe; micros AI-fill scaling fix)_
 _Last updated: 2026-10-24 (README.md + MIT LICENSE for open-source release — branch `noggin/flops/readme-mit-license-ab15dc-1`, awaiting 🔀)_
@@ -27,6 +28,22 @@ _current-state_ companion to it.
 ---
 
 ## Recent changes (read this first)
+
+**Archive for ingredient-library rows (2026-12-03, branch `feat/archive-ingredients`):**
+- Schema v2 (`MIGRATIONS` in `db.js`): `label_ingredients.is_archived INTEGER NOT NULL DEFAULT 0`.
+  Schema only; no row is archived by the migration.
+- App: `POST /api/label-ingredients/:id/archive` and `/:id/unarchive` (owner-scoped, return the row).
+  `GET /api/label-ingredients` still returns archived rows with `is_archived: 1`, because LogMealModal,
+  MealBuilder and AugmentMealPrepModal look recipe lines up by id in that list. **Client work left:**
+  hide `is_archived` rows from the pickers / library page and add the archive button (see the PR).
+- MCP: `archive_food_item` / `unarchive_food_item` (audited, revertible, `write_batch` ops).
+  `search_ingredients` skips archived rows unless `include_archived: true`; `get_ingredient` and
+  `get_recipe` lines show `is_archived: true`. `log_meal` / `create_recipe` with an archived id work and
+  warn. `add_food_item`'s duplicate refusal ignores archived rows and names them in `warnings`.
+- Also hidden server-side: barcode `existing_ingredient`, the AI logger's saved-ingredient list and the
+  substitute library (`routes/ai.js` drops archived rows the client still sends).
+- Untouched: reads by id (recipes, log snapshots, receipts, micros), the hard `DELETE` route,
+  `POST /used`, the boot micros backfill. Tests: `__tests__/archiveIngredients.test.js`.
 
 **AI logger free allowance (2026-12-03, branch `feat/logger-free-allowance`, builds on the MCP instructions PR):**
 - `POST /api/ai/macro-estimate` now has a free allowance: `AI_LOGGER_FREE_PER_MONTH` (default 25) per

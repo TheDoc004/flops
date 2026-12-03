@@ -24,6 +24,30 @@ const MAX_ESTIMATE_INGREDIENTS = 40;
 // costs little; most-used first, so a truncated library keeps its best entries.
 const MAX_SAVED_INGREDIENTS = 150;
 
+const normName = s => String(s || '').trim().toLowerCase();
+
+/**
+ * Archived library rows for this user, to keep them out of what the AI may
+ * match or suggest. The client builds that list from the full ingredient list,
+ * which still carries archived rows (other screens look recipe lines up in it),
+ * so the server drops them here. A name is only dropped when no active row
+ * shares it, since the logger sends names, not ids.
+ */
+function archivedFor(req) {
+  const db = req.app?.locals?.db;
+  const userId = db ? uidOrNull(req) : null;
+  if (!userId) return { ids: new Set(), names: new Set() };
+  const rows = db
+    .prepare('SELECT id, name, COALESCE(is_archived, 0) AS is_archived FROM label_ingredients WHERE user_id = ?')
+    .all(userId);
+  const activeNames = new Set(rows.filter(r => !r.is_archived).map(r => normName(r.name)));
+  const archived = rows.filter(r => r.is_archived);
+  return {
+    ids: new Set(archived.map(r => Number(r.id))),
+    names: new Set(archived.map(r => normName(r.name)).filter(n => !activeNames.has(n))),
+  };
+}
+
 function createAiRouter() {
   const router = express.Router();
 
@@ -94,9 +118,11 @@ function createAiRouter() {
     // The user's saved ingredients (name + the unit each is measured in), so the
     // model can match a food to one and keep the unit they said instead of
     // normalizing "1 filet" to grams. Best-effort; capped.
+    const archived = Array.isArray(req.body?.savedIngredients) ? archivedFor(req) : null;
     const savedIngredients = Array.isArray(req.body?.savedIngredients)
       ? req.body.savedIngredients
           .filter(i => i && typeof i.name === 'string' && i.name.trim())
+          .filter(i => !i.is_archived && !archived.names.has(normName(i.name)))
           .map(i => {
             const g = Number(i.gramsPerUnit);
             return {
@@ -163,7 +189,11 @@ function createAiRouter() {
     if (!ingredient || !String(ingredient.name || '').trim()) {
       return res.status(400).json({ error: 'ingredient.name is required.' });
     }
-    const library = Array.isArray(req.body?.library) ? req.body.library : [];
+    let library = Array.isArray(req.body?.library) ? req.body.library : [];
+    if (library.length) {
+      const archived = archivedFor(req);
+      library = library.filter(x => x && !x.is_archived && !archived.ids.has(Number(x.id)));
+    }
     if (library.length === 0) {
       return res.json({ suggestions: [] });
     }
