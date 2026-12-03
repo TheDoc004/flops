@@ -4,10 +4,11 @@ Model Context Protocol endpoint so Claude (or another agent) can analyze FLOPS d
 and write meals, foods, and supplement dose fixes directly (low-volume convenience).
 
 **URL:** `https://api.useflops.com/mcp`  
-**Auth (either):** `Authorization: Bearer <MCP_API_TOKEN>` **or** `x-api-key: <MCP_API_TOKEN>`  
+**Auth (either header):** `x-api-key: <key>` **or** `Authorization: Bearer <key>`, where `<key>` is
+a per-user connector key (`flops_mcp_…`, made in the app) or the owner's legacy `MCP_API_TOKEN`  
 **Transport:** Streamable HTTP (stateless)
 
-**Claude.ai:** Choose **No sign-in**, then add Request header `x-api-key` = your token (no `Bearer` prefix). Do **not** use OAuth Client ID. Avoid `Authorization` in Request headers — Claude may incorrectly start OAuth. If you only see a failing **Connect** button, remove the connector and re-add with No sign-in + `x-api-key`.
+**Claude.ai:** Choose **No sign-in**, then add Request header `x-api-key` = your key (no `Bearer` prefix). Do **not** use OAuth Client ID. Avoid `Authorization` in Request headers — Claude may incorrectly start OAuth. If you only see a failing **Connect** button, remove the connector and re-add with No sign-in + `x-api-key`.
 
 ---
 
@@ -17,14 +18,25 @@ In `/etc/flops/flops.env` on the VPS (root:flops 640; `sudoedit`, then `sudo sys
 
 | Variable | Required | Notes |
 |---|---|---|
-| `MCP_API_TOKEN` | Yes | Long random secret (e.g. `openssl rand -hex 32`) |
-| `MCP_USER_ID` | No | FLOPS `users.id` to read/write. Defaults to the first user (owner). |
+| `MCP_API_TOKEN` | No | Legacy owner token (e.g. `openssl rand -hex 32`). When unset, only per-user keys work. |
+| `MCP_USER_ID` | No | FLOPS `users.id` the legacy token reads/writes. Defaults to the first user (owner). |
+| `MCP_RATE_LIMIT_PER_MIN` | No | Requests per minute per FLOPS user on `/mcp` (default 120). |
+| `MCP_PUBLIC_URL` | No | URL shown with new keys (default `https://api.useflops.com/mcp`). |
 
-Restart after saving. Until `MCP_API_TOKEN` is set, `/mcp` returns **503**.
+Restart after saving. A credential that is neither an active key nor the legacy token gets **401**.
 
 **Build stamp:** `/opt/flops/deploy.sh` runs `node scripts/write-build-info.js` on every deploy so `built_at` / `git_sha` are stamped.
 
-**Auth note:** static token only (Bearer or `x-api-key`). No OAuth. Writes are scoped to `MCP_USER_ID` (or the first user).
+**Auth note:** static credentials only (Bearer or `x-api-key`). No OAuth yet.
+
+- **Per-user connector keys** (`server/mcpKeys.js`): any signed-in user creates one with
+  `POST /api/me/mcp-keys` (`{ name }`), lists them with `GET /api/me/mcp-keys`, revokes with
+  `DELETE /api/me/mcp-keys/:id`. The full key is returned once; only its SHA-256 is stored. Each key
+  reads and writes only its owner's data. Max 10 active keys per user. Account delete revokes them,
+  and a deleted account's key never authenticates. The data export lists keys (name, prefix, dates),
+  never secrets.
+- **Legacy owner token** (`MCP_API_TOKEN`): unchanged; scoped to `MCP_USER_ID` (or the first user).
+- An app session token is never accepted on `/mcp`.
 
 ---
 
@@ -35,7 +47,7 @@ Restart after saving. Until `MCP_API_TOKEN` is set, `/mcp` returns **503**.
 3. Authentication: **No sign-in** (not “Sign in now”).
 4. **Request headers** → add:
    - Header name: `x-api-key`
-   - Header value: `<your MCP_API_TOKEN>` (raw secret — **no** `Bearer ` prefix)
+   - Header value: your connector key (raw secret — **no** `Bearer ` prefix)
 5. Leave **OAuth Client ID / Secret** empty.
 6. Save / Add. Enable in a chat via **+** → Connectors.
 
@@ -45,7 +57,7 @@ If Flops already exists and **Connect** fails with “Couldn't register with …
 
 ```bash
 claude mcp add --transport http \
-  --header "Authorization: Bearer $MCP_API_TOKEN" \
+  --header "Authorization: Bearer $FLOPS_MCP_KEY" \
   flops https://api.useflops.com/mcp
 ```
 
@@ -143,4 +155,5 @@ You should see `serverInfo.name: "flops"`.
 
 - Richer gym progressive-overload helpers.
 - IP allowlist for Anthropic egress.
-- Multi-user MCP tokens when more than one person uses FLOPS.
+- OAuth 2.1 + dynamic client registration, so directories can list FLOPS and users sign in
+  instead of pasting a key.

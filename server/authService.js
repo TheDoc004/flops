@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { ensureMcpKeysTable } = require('./mcpKeys');
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -96,6 +97,8 @@ function ensureAuthTables(db) {
   if (!userCols.includes('deleted_at')) {
     db.exec(`ALTER TABLE users ADD COLUMN deleted_at TEXT`);
   }
+  // Per-user MCP connector keys (see mcpKeys.js).
+  ensureMcpKeysTable(db);
 }
 
 /** One-shot: create owner user and reassign legacy user_id=0 rows to them. */
