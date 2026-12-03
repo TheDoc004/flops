@@ -8,6 +8,13 @@ const {
 } = require('../aiMacroService');
 const { transcribeAudio } = require('../aiTranscribe');
 const { suggestSubstitutes } = require('../suggestSubstitutesService');
+const { reserveEstimate } = require('../aiLoggerAllowance');
+const { uidOrNull } = require('../userId');
+
+/** Server-side voice transcription is off unless AI_SERVER_VOICE=on (phone keyboards dictate for free). */
+function serverVoiceEnabled(env = process.env) {
+  return String(env.AI_SERVER_VOICE || '').trim().toLowerCase() === 'on';
+}
 
 const MAX_DESCRIPTION = 2000;
 const MAX_CORRECTION = 1000;
@@ -111,10 +118,27 @@ function createAiRouter() {
       return res.status(400).json({ error: `Correction is too long (max ${MAX_CORRECTION} characters).` });
     }
 
+    // Free allowance for the in-app logger. Reserved before the AI runs and
+    // given back if it fails, so errors don't use it up.
+    const db = req.app?.locals?.db;
+    const userId = uidOrNull(req);
+    let reservation = null;
+    if (db && userId) {
+      reservation = reserveEstimate(db, userId);
+      if (!reservation.ok) {
+        return res.status(429).json({
+          error: "You've used this month's free AI estimates. Connect your own AI to keep logging this way, or log with barcode, label scan or your recipes.",
+          code: 'AI_LOGGER_ALLOWANCE',
+          allowance: reservation.allowance,
+        });
+      }
+    }
+
     try {
       const estimate = await estimateMacros({ description, corrections, currentEstimate, recipes, savedIngredients });
-      return res.json(estimate);
+      return res.json(reservation ? { ...estimate, allowance: reservation.allowance } : estimate);
     } catch (e) {
+      reservation?.release();
       if (e instanceof AiConfigError) {
         return res.status(503).json({ error: e.message });
       }
@@ -167,7 +191,15 @@ function createAiRouter() {
   // POST /api/ai/transcribe — voice note -> text. The client sends the raw
   // recorded blob (audio/webm on Chrome/Android, audio/mp4 on iOS) as the
   // request body; express.raw hands it over as a Buffer, no multipart needed.
-  router.post('/transcribe', express.raw({ type: 'audio/*', limit: '25mb' }), async (req, res) => {
+  // Off unless AI_SERVER_VOICE=on: the app hides the mic and leaves dictation to
+  // the phone keyboard. Checked before the body is read.
+  router.post('/transcribe', (req, res, next) => {
+    if (serverVoiceEnabled()) return next();
+    return res.status(410).json({
+      error: 'Voice input now uses your keyboard’s dictation. Tap the mic on your keyboard instead.',
+      code: 'SERVER_VOICE_OFF',
+    });
+  }, express.raw({ type: 'audio/*', limit: '25mb' }), async (req, res) => {
     if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
       return res.status(400).json({ error: 'No audio received.' });
     }
@@ -194,4 +226,4 @@ function createAiRouter() {
   return router;
 }
 
-module.exports = { createAiRouter };
+module.exports = { createAiRouter, serverVoiceEnabled };
