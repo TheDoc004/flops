@@ -233,7 +233,7 @@ export default function LogEntryRow({
           <div className="meal-name" style={{ flex: 1, minWidth: 0 }}>
             {entry.recipe_name}
             {entry.source === 'mcp' && (
-              <span className="mcp-source-badge" title="Logged via MCP assistant">MCP</span>
+              <span className="mcp-source-badge" title="Logged by your connected AI">Your AI</span>
             )}
           </div>
 
@@ -367,7 +367,7 @@ export default function LogEntryRow({
         <div style={{ flex: '1 1 200px', minWidth: 0, overflowWrap: 'anywhere' }}>
           <strong>{entry.recipe_name}</strong>
           {entry.source === 'mcp' && (
-            <span className="mcp-source-badge" title="Logged via MCP assistant">MCP</span>
+            <span className="mcp-source-badge" title="Logged by your connected AI">Your AI</span>
           )}
           <span style={{ color: 'var(--color-text-muted)', fontSize: 13, marginLeft: 8 }}>
             {entry.servings}x {entry.serving_size}

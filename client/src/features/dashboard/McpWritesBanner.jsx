@@ -90,9 +90,9 @@ export default function McpWritesBanner({ onChanged }) {
           type="button"
           className="mcp-writes-pill__review"
           onClick={() => { setOpen(true); setSelected(new Set(allIds)); }}
-          title="MCP writes in the last 24h — review or undo in bulk"
+          title="Meals your AI logged in the last 24 hours — review or undo them"
         >
-          Assistant logged {count} meal{count === 1 ? '' : 's'}
+          Your AI logged {count} meal{count === 1 ? '' : 's'}
           <span className="mcp-writes-pill__cta">Review</span>
         </button>
         <button
@@ -116,9 +116,9 @@ export default function McpWritesBanner({ onChanged }) {
               setOpen(false);
             }}
           >
-            <h2 style={{ margin: '0 0 8px', fontSize: 18 }}>MCP meal writes (24h)</h2>
+            <h2 style={{ margin: '0 0 8px', fontSize: 18 }}>Meals your AI logged (24h)</h2>
             <p style={{ margin: '0 0 14px', color: 'var(--color-text-muted)', fontSize: 14 }}>
-              Only assistant-created entries. Manual logs are not listed.
+              Only meals your connected AI logged. Meals you logged yourself aren’t listed.
             </p>
             <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
               <button type="button" className="btn-secondary" onClick={toggleAll}>

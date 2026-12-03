@@ -241,7 +241,7 @@ export default function ConnectAi({ api = mcpKeysApi }) {
             </li>
           ))}
         </ul>
-        <p className={styles.muted}>Meals your AI logs show an MCP badge on Today, and you can undo them there.</p>
+        <p className={styles.muted}>Meals your AI logs show a “Your AI” badge on Today, and you can undo them there.</p>
       </Reveal>
 
       <Reveal delay={70} className="card" style={{ marginBottom: 16 }}>

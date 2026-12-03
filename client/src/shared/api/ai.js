@@ -37,7 +37,25 @@ export async function estimateMacros({ description, corrections, currentEstimate
   });
   if (!res.ok) {
     const e = await res.json().catch(() => null);
-    throw new Error(e?.error || 'Failed to estimate macros.');
+    const err = new Error(e?.error || 'Failed to estimate macros.');
+    // AI_LOGGER_ALLOWANCE when this month's free estimates are used up.
+    if (e?.code) err.code = e.code;
+    if (e?.allowance) err.allowance = e.allowance;
+    throw err;
+  }
+  return res.json();
+}
+
+/**
+ * The in-app logger's free allowance this month, and whether the server mic is on.
+ * @returns {Promise<{ allowance: { limited: boolean, limit: number|null, used: number,
+ *   remaining: number|null, resets_on: string }, server_voice: boolean }>}
+ */
+export async function fetchAiLoggerStatus() {
+  const res = await apiFetch('/api/me/ai-logger');
+  if (!res.ok) {
+    const e = await res.json().catch(() => null);
+    throw new Error(e?.error || 'Could not load your AI estimates.');
   }
   return res.json();
 }

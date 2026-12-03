@@ -6,6 +6,8 @@ const { startAccountDeleteChallenge, consumeAccountDeleteChallenge } = require('
 const { mailConfigured, sendOtpEmail } = require('../mail');
 const { listMcpKeys, revokeAllMcpKeys } = require('../mcpKeys');
 const { createMcpKeysRouter } = require('./mcpKeys');
+const { getAllowance, exportAiLoggerUsage, deleteAiLoggerUsage } = require('../aiLoggerAllowance');
+const { serverVoiceEnabled } = require('./ai');
 
 const EXPORT_VERSION = 2;
 const REPORT_COLUMNS = 'id, user_id, text, route, app_version, created_at, status';
@@ -28,6 +30,13 @@ function createMeRouter(db) {
 
   // Per-user MCP connector keys ("Connect your AI").
   router.use('/mcp-keys', createMcpKeysRouter(db));
+
+  // In-app AI logger: this month's free allowance, and whether the server mic is on.
+  // Lives here and not under /api/ai, whose guard counts every 2xx as an AI call.
+  router.get('/ai-logger', (req, res) => {
+    const userId = uid(req);
+    res.json({ allowance: getAllowance(db, userId), server_voice: serverVoiceEnabled() });
+  });
 
   router.get('/export', (req, res) => {
     const userId = uid(req);
@@ -81,6 +90,8 @@ function createMeRouter(db) {
       mcp_writes: mcpWrites,
       // Name, display prefix and dates only; key hashes never leave the server.
       mcp_keys: listMcpKeys(db, userId, { includeRevoked: true }),
+      // In-app AI logger estimates used, by month.
+      ai_logger_usage: exportAiLoggerUsage(db, userId),
       problem_reports: problemReports,
     };
 
@@ -192,6 +203,7 @@ function deleteAccount(db, userId, method) {
       coach_links: linkIds,
       problem_reports: reportIds,
       mcp_keys: revokeAllMcpKeys(db, userId),
+      ai_logger_usage_rows_removed: deleteAiLoggerUsage(db, userId),
     };
 
     const email = db.prepare('SELECT email FROM users WHERE id = ?').get(userId)?.email;

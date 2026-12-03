@@ -28,6 +28,8 @@ Goal: **HTTPS URL that works on phone Safari** without your laptop running.
      - `RESEND_API_KEY=re_...` (recommended — see below), optional `MAIL_FROM`
      - or `SMTP_URL=smtp://...`
    - Optional: `AI_MONTHLY_CAP=200`
+   - Optional: `AI_LOGGER_FREE_PER_MONTH=25` (in-app AI logger estimates per user per month), `AI_LOGGER_ALLOWANCE=off` to turn that limit off, `AI_LOGGER_UNLIMITED_USER_IDS=1` to lift it for listed account ids
+   - Optional: `AI_SERVER_VOICE=on` to keep server-side voice transcription (off by default; the app hides its mic)
    - Do **not** set `AUTH_DEV`
 5. Deploy; confirm `https://YOUR-SERVICE.onrender.com/health` returns `{"status":"ok",...}` with a `git_sha` matching the commit you just pushed (also `built_at` / `process_started_at`).
 
