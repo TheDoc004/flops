@@ -265,57 +265,63 @@ function createRecipesRouter(db) {
    * it came from, so editing the recipe invalidates it without any explicit
    * cache-busting at the write sites.
    */
-  router.get('/:id/nutrition', async (req, res) => {
-    const userId = uid(req);
-    const row = db.prepare('SELECT * FROM recipes WHERE id = ? AND user_id = ?').get(req.params.id, userId);
-    if (!row) return res.status(404).json({ error: 'Recipe not found' });
+  router.get('/:id/nutrition', async (req, res, next) => {
+    try {
+      const userId = uid(req);
+      const row = db.prepare('SELECT * FROM recipes WHERE id = ? AND user_id = ?').get(req.params.id, userId);
+      if (!row) return res.status(404).json({ error: 'Recipe not found' });
 
-    // Default resolution: first option of every slot, at the recipe's amounts.
-    const rows = resolvedIngredientRows(db, row, null, userId);
-    const macros = rows.reduce(
-      (a, r) => ({
-        calories: a.calories + (Number(r.calories) || 0),
-        protein_g: a.protein_g + (Number(r.protein_g) || 0),
-        carbs_g: a.carbs_g + (Number(r.carbs_g) || 0),
-        fat_g: a.fat_g + (Number(r.fat_g) || 0),
-        fiber_g: a.fiber_g + (Number(r.fiber_g) || 0),
-      }),
-      { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0 }
-    );
+      // Default resolution: first option of every slot, at the recipe's amounts.
+      const rows = resolvedIngredientRows(db, row, null, userId);
+      const macros = rows.reduce(
+        (a, r) => ({
+          calories: a.calories + (Number(r.calories) || 0),
+          protein_g: a.protein_g + (Number(r.protein_g) || 0),
+          carbs_g: a.carbs_g + (Number(r.carbs_g) || 0),
+          fat_g: a.fat_g + (Number(r.fat_g) || 0),
+          fiber_g: a.fiber_g + (Number(r.fiber_g) || 0),
+        }),
+        { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0 }
+      );
 
-    // Name-only recipes have no computable rows; their micros can still be
-    // estimated from the ingredient names alone.
-    const nameOnly = rows.length === 0 ? normalizedIngredientsFromRecipe(db, row) : null;
-    const basis = rows.length > 0 ? rows : (nameOnly || []);
-    if (basis.length === 0) {
-      return res.json({ rows: [], macros: null, micros: null, ingredientsKnown: false });
+      // Name-only recipes have no computable rows; their micros can still be
+      // estimated from the ingredient names alone.
+      const nameOnly = rows.length === 0 ? normalizedIngredientsFromRecipe(db, row) : null;
+      const basis = rows.length > 0 ? rows : (nameOnly || []);
+      if (basis.length === 0) {
+        return res.json({ rows: [], macros: null, micros: null, ingredientsKnown: false });
+      }
+
+      const fingerprint = crypto
+        .createHash('sha1')
+        .update(JSON.stringify(basis.map(r => [r.name, r.amount, r.unit, r.label_ingredient_id ?? null])))
+        .digest('hex');
+
+      let microsJson = row.micros_fingerprint === fingerprint ? row.micros_json : null;
+      if (!microsJson) {
+        microsJson = rows.length > 0
+          ? await microsJsonPreferringLabels(db, rows, userId)
+          : await microsJsonFromIngredients(nameOnly);
+        // Store the fingerprint even on a null result: a recipe whose micros
+        // genuinely can't be estimated shouldn't retry the AI on every expand.
+        db.prepare('UPDATE recipes SET micros_json = ?, micros_fingerprint = ? WHERE id = ? AND user_id = ?')
+          .run(microsJson, fingerprint, req.params.id, userId);
+      }
+
+      let micros = null;
+      try { micros = microsJson ? JSON.parse(microsJson) : null; } catch { micros = null; }
+
+      res.json({
+        rows,
+        macros: rows.length > 0 ? macros : null,
+        micros,
+        ingredientsKnown: true,
+      });
+    } catch (e) {
+      // Express 4 doesn't catch rejected promises from async handlers; forward
+      // to the error middleware instead of leaving an unhandled rejection.
+      next(e);
     }
-
-    const fingerprint = crypto
-      .createHash('sha1')
-      .update(JSON.stringify(basis.map(r => [r.name, r.amount, r.unit, r.label_ingredient_id ?? null])))
-      .digest('hex');
-
-    let microsJson = row.micros_fingerprint === fingerprint ? row.micros_json : null;
-    if (!microsJson) {
-      microsJson = rows.length > 0
-        ? await microsJsonPreferringLabels(db, rows, userId)
-        : await microsJsonFromIngredients(nameOnly);
-      // Store the fingerprint even on a null result: a recipe whose micros
-      // genuinely can't be estimated shouldn't retry the AI on every expand.
-      db.prepare('UPDATE recipes SET micros_json = ?, micros_fingerprint = ? WHERE id = ? AND user_id = ?')
-        .run(microsJson, fingerprint, req.params.id, userId);
-    }
-
-    let micros = null;
-    try { micros = microsJson ? JSON.parse(microsJson) : null; } catch { micros = null; }
-
-    res.json({
-      rows,
-      macros: rows.length > 0 ? macros : null,
-      micros,
-      ingredientsKnown: true,
-    });
   });
 
   /** Reactivate an archived limited-use template (or bump uses). */
