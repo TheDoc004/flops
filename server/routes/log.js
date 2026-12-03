@@ -9,7 +9,7 @@ const {
   receiptFromRecipeTemplate,
 } = require('../recipeIngredients');
 const { withResolvedMicros } = require('../entryMicros');
-const { applyUsageMap, usageFromIngredientsJson, extractPreppedUsageFromRows } = require('../preppedBatchLib');
+const logEntries = require('../logEntries');
 
 /**
  * Normalize client-provided per-ingredient rows (AI Logger / Meal Builder) into
@@ -126,24 +126,6 @@ function mapSlotAdjustError(e) {
   return e.message || 'Could not calculate meal macros.';
 }
 
-function usageFromResolvedRows(rows, servings = 1) {
-  const mult = Math.max(1, Number(servings) || 1);
-  if (!Array.isArray(rows)) return new Map();
-  const scaled = rows
-    .filter(r => r && r.prepped_batch_id)
-    .map(r => ({ ...r, amount: Number(r.amount) * mult }));
-  return extractPreppedUsageFromRows(scaled);
-}
-
-function usageFromEntry(entry) {
-  const base = usageFromIngredientsJson(entry?.ingredients_json);
-  const mult = Math.max(1, Number(entry?.servings) || 1);
-  if (mult === 1) return base;
-  const scaled = new Map();
-  for (const [id, g] of base.entries()) scaled.set(id, g * mult);
-  return scaled;
-}
-
 function normalizeTimeMin(raw) {
   if (raw === null || raw === undefined || raw === '') return null;
   const n = Number(raw);
@@ -153,19 +135,107 @@ function normalizeTimeMin(raw) {
   return i;
 }
 
+/** A real calendar date in YYYY-MM-DD form, or null. */
+function normalizeIsoDate(raw) {
+  if (!raw || typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
+  const d = new Date(`${raw}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === raw ? raw : null;
+}
+
+function normalizeNonNegNumber(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return n;
+}
+
+/** Servings as a finite number > 0 (a number or a numeric string), or null. */
+function normalizeServings(raw) {
+  if (typeof raw !== 'number' && !(typeof raw === 'string' && raw.trim() !== '')) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/**
+ * The 409 for a write the service refused because a meal-prep template or a
+ * prepped batch ran out, or null for any other error (left to the app's error
+ * handler).
+ */
+function outOfStockResponse(e) {
+  if (e?.code === 'LIMIT_USES') return { error: 'No remaining uses for this meal template.' };
+  if (e?.code === 'PREPPED_BATCH_EXHAUSTED' || e?.code === 'PREPPED_BATCH_NOT_FOUND') {
+    return { error: mapSlotAdjustError(e) };
+  }
+  return null;
+}
+
+/**
+ * What a recipe log is made of: per-serving macros plus the per-serving
+ * ingredient rows snapshotted into ingredients_json. In order: an edited
+ * receipt from the client, variable-slot choices (older clients), the recipe's
+ * template lines resolved from the library, else the recipe's saved totals.
+ * Throws a coded error the route turns into a 400.
+ *
+ * A NEW log that posts slot choices for a recipe with no variable slots keeps
+ * the saved totals, as it always has; an edit falls through to the template.
+ */
+function resolveRecipeLogNutrition(db, userId, recipe, body, { existingSlotJson = null, recipeChanged = true, isEdit = false } = {}) {
+  const savedTotals = () => ({
+    calories: recipe.calories,
+    protein_g: recipe.protein_g,
+    carbs_g: recipe.carbs_g,
+    fat_g: recipe.fat_g,
+    fiber_g: recipe.fiber_g,
+  });
+  const built = (perServing, rows, slotJson = null) => ({
+    perServing,
+    slotJson,
+    ingredientsJson: ingredientsJsonFromRows(rows),
+  });
+
+  if (Array.isArray(body?.ingredients) && body.ingredients.length > 0) {
+    const resolved = resolveReceiptForLog(db, body.ingredients, userId);
+    return built(resolved.perServing, resolved.rows);
+  }
+  if (hasSlotPayload(body)) {
+    if (listVariableSlotsFromRecipeRow(recipe).length > 0) {
+      const resolvedSlots = resolveSlotsForLog(
+        db,
+        recipe,
+        body.slot_selections,
+        body.log_slot_customizations,
+        existingSlotJson,
+        recipeChanged,
+        userId
+      );
+      const perServing = adjustPerServingMacrosForResolvedSlots(db, recipe, resolvedSlots, userId);
+      return built(perServing, safeRecipeIngredientRows(db, recipe, resolvedSlots, userId), JSON.stringify(resolvedSlots));
+    }
+    if (!isEdit) return built(savedTotals(), safeRecipeIngredientRows(db, recipe, null, userId));
+  }
+  const fromTemplate = receiptFromRecipeTemplate(db, recipe, userId);
+  if (fromTemplate) return built(fromTemplate.perServing, fromTemplate.rows);
+  return built(savedTotals(), safeRecipeIngredientRows(db, recipe, null, userId));
+}
+
+/** The denormalized log_entries columns for a recipe log. */
+function recipeEntryColumns(recipe, nutrition) {
+  const { perServing } = nutrition;
+  return {
+    recipe_name: recipe.name,
+    serving_size: recipe.serving_size,
+    recipe_calories: perServing.calories,
+    recipe_protein_g: perServing.protein_g,
+    recipe_carbs_g: perServing.carbs_g,
+    recipe_fat_g: perServing.fat_g,
+    recipe_fiber_g: perServing.fiber_g,
+    recipe_is_quick_food: recipe.is_quick_food ? 1 : 0,
+    slot_selections_json: nutrition.slotJson,
+    ingredients_json: nutrition.ingredientsJson,
+  };
+}
+
 function createLogRouter(db) {
   const router = express.Router();
-
-  function normalizeIsoDate(raw) {
-    if (!raw || typeof raw !== 'string') return null;
-    return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : null;
-  }
-
-  function normalizeNonNegNumber(raw) {
-    const n = Number(raw);
-    if (!Number.isFinite(n) || n < 0) return null;
-    return n;
-  }
 
   router.post('/quick-food', (req, res) => {
     const userId = uid(req);
@@ -197,63 +267,33 @@ function createLogRouter(db) {
 
     const t = normalizeTimeMin(req.body?.time_min);
     const notes = req.body?.notes != null ? String(req.body.notes).trim() : null;
+    const macros = {
+      calories: calories_100g,
+      protein_g: protein_g_100g,
+      carbs_g: carbs_g_100g,
+      fat_g: fat_g_100g,
+      fiber_g: null,
+    };
 
-    const findExisting = db.prepare(
-      `SELECT id FROM recipes
-       WHERE user_id = ? AND COALESCE(is_quick_food, 0) = 1 AND lower(name) = lower(?) AND serving_size = '100 g'
-       ORDER BY id ASC LIMIT 1`
-    );
-    const updateExisting = db.prepare(
-      `UPDATE recipes
-       SET calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = NULL, ingredients = '[]', recipe_kind = 'permanent', is_archived = 0, meal_builder_meta = NULL, is_quick_food = 1
-       WHERE id = ? AND user_id = ?`
-    );
-    const insertRecipe = db.prepare(
-      `INSERT INTO recipes (user_id, name, serving_size, calories, protein_g, carbs_g, fat_g, fiber_g, ingredients, recipe_kind, remaining_uses, max_uses, is_archived, meal_builder_meta, is_quick_food)
-       VALUES (?, ?, '100 g', ?, ?, ?, ?, NULL, '[]', 'permanent', NULL, NULL, 0, NULL, 1)`
-    );
-    const insertLog = db.prepare(
-      `INSERT INTO log_entries (
-         user_id, recipe_id, date, time_min, servings, notes,
-         recipe_name, serving_size, recipe_calories, recipe_protein_g, recipe_carbs_g, recipe_fat_g, recipe_fiber_g, recipe_is_quick_food,
-         slot_selections_json
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
-    );
-
-    let entryId;
-    try {
-      const run = db.transaction(() => {
-        const existing = findExisting.get(userId, name);
-        let recipeId;
-        if (existing?.id) {
-          recipeId = existing.id;
-          updateExisting.run(calories_100g, protein_g_100g, carbs_g_100g, fat_g_100g, recipeId, userId);
-        } else {
-          const r = insertRecipe.run(userId, name, calories_100g, protein_g_100g, carbs_g_100g, fat_g_100g);
-          recipeId = r.lastInsertRowid;
-        }
-        const ins = insertLog.run(
-          userId,
-          recipeId,
-          date,
-          t,
-          servings,
-          notes || null,
-          name,
-          '100 g',
-          calories_100g,
-          protein_g_100g,
-          carbs_g_100g,
-          fat_g_100g,
-          null,
-          1
-        );
-        return ins.lastInsertRowid;
+    const entryId = db.transaction(() => {
+      const recipeId = logEntries.ensureQuickFoodRecipe(db, userId, name, '100 g', macros);
+      return logEntries.insertEntry(db, userId, {
+        recipe_id: recipeId,
+        date,
+        time_min: t,
+        servings,
+        notes: notes || null,
+        recipe_name: name,
+        serving_size: '100 g',
+        recipe_calories: calories_100g,
+        recipe_protein_g: protein_g_100g,
+        recipe_carbs_g: carbs_g_100g,
+        recipe_fat_g: fat_g_100g,
+        recipe_fiber_g: null,
+        recipe_is_quick_food: 1,
+        slot_selections_json: null,
       });
-      entryId = run();
-    } catch (e) {
-      return res.status(500).json({ error: 'Failed to quick-log food' });
-    }
+    })();
 
     res.status(201).json(logEntryResponse(db, userId, entryId));
   });
@@ -284,83 +324,45 @@ function createLogRouter(db) {
       return res.status(400).json({ error: 'fiber_g must be a non-negative number' });
     }
 
-    const servingsRaw = req.body?.servings == null ? 1 : Number(req.body.servings);
-    if (!Number.isFinite(servingsRaw) || servingsRaw <= 0) {
+    const servings = req.body?.servings == null ? 1 : normalizeServings(req.body.servings);
+    if (servings == null) {
       return res.status(400).json({ error: 'servings must be a positive number' });
     }
 
     const t = normalizeTimeMin(req.body?.time_min);
     const notes = req.body?.notes != null ? String(req.body.notes).trim() : null;
+    // The rows describe one serving; the service charges any prepped-batch
+    // rows × servings.
     const ingredientsJson = ingredientsJsonFromClientRows(req.body?.ingredients);
-    const batchUsage = usageFromIngredientsJson(ingredientsJson);
-
-    const findExisting = db.prepare(
-      `SELECT id FROM recipes
-       WHERE user_id = ? AND COALESCE(is_quick_food, 0) = 1 AND lower(name) = lower(?) AND serving_size = '1 serving'
-       ORDER BY id ASC LIMIT 1`
-    );
-    const updateExisting = db.prepare(
-      `UPDATE recipes
-       SET calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, ingredients = '[]', recipe_kind = 'permanent', is_archived = 0, meal_builder_meta = NULL, is_quick_food = 1
-       WHERE id = ? AND user_id = ?`
-    );
-    const insertRecipe = db.prepare(
-      `INSERT INTO recipes (user_id, name, serving_size, calories, protein_g, carbs_g, fat_g, fiber_g, ingredients, recipe_kind, remaining_uses, max_uses, is_archived, meal_builder_meta, is_quick_food)
-       VALUES (?, ?, '1 serving', ?, ?, ?, ?, ?, '[]', 'permanent', NULL, NULL, 0, NULL, 1)`
-    );
-    const insertLog = db.prepare(
-      `INSERT INTO log_entries (
-         user_id, recipe_id, date, time_min, servings, notes,
-         recipe_name, serving_size, recipe_calories, recipe_protein_g, recipe_carbs_g, recipe_fat_g, recipe_fiber_g, recipe_is_quick_food,
-         slot_selections_json
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
-    );
 
     let entryId;
     try {
-      const run = db.transaction(() => {
-        const existing = findExisting.get(userId, name);
-        let recipeId;
-        if (existing?.id) {
-          recipeId = existing.id;
-          updateExisting.run(calories, protein_g, carbs_g, fat_g, fiber_g, recipeId, userId);
-        } else {
-          const r = insertRecipe.run(userId, name, calories, protein_g, carbs_g, fat_g, fiber_g);
-          recipeId = r.lastInsertRowid;
-        }
-        const ins = insertLog.run(
-          userId,
-          recipeId,
+      entryId = db.transaction(() => {
+        const recipeId = logEntries.ensureQuickFoodRecipe(db, userId, name, '1 serving', {
+          calories, protein_g, carbs_g, fat_g, fiber_g,
+        });
+        return logEntries.insertEntry(db, userId, {
+          recipe_id: recipeId,
           date,
-          t,
-          servingsRaw,
-          notes || null,
-          name,
-          '1 serving',
-          calories,
-          protein_g,
-          carbs_g,
-          fat_g,
-          fiber_g,
-          1
-        );
-        const newId = ins.lastInsertRowid;
-        if (ingredientsJson) {
-          db.prepare('UPDATE log_entries SET ingredients_json = ? WHERE id = ? AND user_id = ?').run(
-            ingredientsJson,
-            newId,
-            userId
-          );
-        }
-        if (batchUsage.size) applyUsageMap(db, userId, batchUsage, 1);
-        return newId;
-      });
-      entryId = run();
+          time_min: t,
+          servings,
+          notes: notes || null,
+          recipe_name: name,
+          serving_size: '1 serving',
+          recipe_calories: calories,
+          recipe_protein_g: protein_g,
+          recipe_carbs_g: carbs_g,
+          recipe_fat_g: fat_g,
+          recipe_fiber_g: fiber_g,
+          recipe_is_quick_food: 1,
+          slot_selections_json: null,
+          ingredients_json: ingredientsJson,
+        });
+      })();
     } catch (e) {
-      if (e.code === 'PREPPED_BATCH_EXHAUSTED' || e.code === 'PREPPED_BATCH_NOT_FOUND') {
-        return res.status(409).json({ error: mapSlotAdjustError(e) });
-      }
-      return res.status(500).json({ error: 'Failed to log custom meal' });
+      const out = outOfStockResponse(e);
+      if (out) return res.status(409).json(out);
+      throw e;
     }
 
     // Part B: do not freeze micros onto the meal — History/MCP live-scale from
@@ -439,11 +441,19 @@ function createLogRouter(db) {
     res.status(400).json({ error: 'Provide ?date=YYYY-MM-DD or ?start=YYYY-MM-DD&end=YYYY-MM-DD' });
   });
 
+
   router.post('/', (req, res) => {
     const userId = uid(req);
-    const { recipe_id, date, time_min, servings, notes, slot_selections, log_slot_customizations, ingredients } = req.body;
-    if (!recipe_id || !date || servings == null) {
+    const { recipe_id, date, time_min, servings: servingsRaw, notes } = req.body;
+    if (!recipe_id || !date || servingsRaw == null) {
       return res.status(400).json({ error: 'Missing required fields: recipe_id, date, servings' });
+    }
+    if (!normalizeIsoDate(date)) {
+      return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+    }
+    const servings = normalizeServings(servingsRaw);
+    if (servings == null) {
+      return res.status(400).json({ error: 'servings must be a positive number' });
     }
     const recipe = db
       .prepare(
@@ -459,127 +469,26 @@ function createLogRouter(db) {
       return res.status(400).json({ error: 'This meal template is archived (no uses left). Reactivate it from Recipes or use another recipe.' });
     }
 
-    const hasReceipt = Array.isArray(ingredients) && ingredients.length > 0;
-    let perServing;
-    let slotJson = null;
-    let resolvedSlots = null;
-    let recipeRows = [];
-    let ingredientsJson = null;
-
-    if (hasReceipt) {
-      try {
-        const resolved = resolveReceiptForLog(db, ingredients, userId);
-        perServing = resolved.perServing;
-        recipeRows = resolved.rows;
-        ingredientsJson = ingredientsJsonFromRows(recipeRows);
-      } catch (e) {
-        return res.status(400).json({ error: mapSlotAdjustError(e) });
-      }
-    } else if (hasSlotPayload(req.body)) {
-      // Dual-read for old clients that still post slot customizations.
-      const slots = listVariableSlotsFromRecipeRow(recipe);
-      if (slots.length > 0) {
-        try {
-          resolvedSlots = resolveSlotsForLog(db, recipe, slot_selections, log_slot_customizations, null, true, userId);
-          perServing = adjustPerServingMacrosForResolvedSlots(db, recipe, resolvedSlots, userId);
-          slotJson = JSON.stringify(resolvedSlots);
-        } catch (e) {
-          return res.status(400).json({ error: mapSlotAdjustError(e) });
-        }
-      } else {
-        perServing = {
-          calories: recipe.calories,
-          protein_g: recipe.protein_g,
-          carbs_g: recipe.carbs_g,
-          fat_g: recipe.fat_g,
-          fiber_g: recipe.fiber_g,
-        };
-      }
-      recipeRows = safeRecipeIngredientRows(db, recipe, resolvedSlots, userId);
-      ingredientsJson = ingredientsJsonFromRows(recipeRows);
-    } else {
-      try {
-        const fromTemplate = receiptFromRecipeTemplate(db, recipe, userId);
-        if (fromTemplate) {
-          perServing = fromTemplate.perServing;
-          recipeRows = fromTemplate.rows;
-          ingredientsJson = ingredientsJsonFromRows(recipeRows);
-        } else {
-          perServing = {
-            calories: recipe.calories,
-            protein_g: recipe.protein_g,
-            carbs_g: recipe.carbs_g,
-            fat_g: recipe.fat_g,
-            fiber_g: recipe.fiber_g,
-          };
-          recipeRows = safeRecipeIngredientRows(db, recipe, null, userId);
-          ingredientsJson = ingredientsJsonFromRows(recipeRows);
-        }
-      } catch (e) {
-        return res.status(400).json({ error: mapSlotAdjustError(e) });
-      }
+    let nutrition;
+    try {
+      nutrition = resolveRecipeLogNutrition(db, userId, recipe, req.body);
+    } catch (e) {
+      return res.status(400).json({ error: mapSlotAdjustError(e) });
     }
-
-    const t = normalizeTimeMin(time_min);
-
-    const insertLog = db.prepare(
-      `INSERT INTO log_entries (
-         user_id, recipe_id, date, time_min, servings, notes,
-         recipe_name, serving_size, recipe_calories, recipe_protein_g, recipe_carbs_g, recipe_fat_g, recipe_fiber_g, recipe_is_quick_food,
-         slot_selections_json, ingredients_json
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    const decLimited = db.prepare(
-      `UPDATE recipes
-       SET remaining_uses = remaining_uses - ?,
-           is_archived = CASE WHEN remaining_uses - ? <= 0 THEN 1 ELSE is_archived END
-       WHERE id = ? AND user_id = ? AND recipe_kind = 'limited' AND remaining_uses IS NOT NULL AND remaining_uses >= ?`
-    );
-
-    const run = db.transaction(() => {
-      const result = insertLog.run(
-        userId,
-        recipe_id,
-        date,
-        t,
-        Number(servings),
-        notes ?? null,
-        recipe.name,
-        recipe.serving_size,
-        perServing.calories,
-        perServing.protein_g,
-        perServing.carbs_g,
-        perServing.fat_g,
-        perServing.fiber_g,
-        recipe.is_quick_food ? 1 : 0,
-        slotJson,
-        ingredientsJson
-      );
-      if (recipe.recipe_kind === 'limited' && recipe.remaining_uses != null) {
-        const uses = Math.max(1, Math.ceil(Number(servings) || 1));
-        const u = decLimited.run(uses, uses, recipe_id, userId, uses);
-        if (u.changes === 0) {
-          throw new Error('LIMIT_USES');
-        }
-      }
-      const batchUsage = usageFromResolvedRows(
-        ingredientsJson ? JSON.parse(ingredientsJson) : [],
-        servings
-      );
-      if (batchUsage.size) applyUsageMap(db, userId, batchUsage, 1);
-      return result.lastInsertRowid;
-    });
 
     let entryId;
     try {
-      entryId = run();
+      entryId = logEntries.insertEntry(db, userId, {
+        recipe_id,
+        date,
+        time_min: normalizeTimeMin(time_min),
+        servings,
+        notes: notes ?? null,
+        ...recipeEntryColumns(recipe, nutrition),
+      });
     } catch (e) {
-      if (e.message === 'LIMIT_USES') {
-        return res.status(409).json({ error: 'No remaining uses for this meal template.' });
-      }
-      if (e.code === 'PREPPED_BATCH_EXHAUSTED' || e.code === 'PREPPED_BATCH_NOT_FOUND') {
-        return res.status(409).json({ error: mapSlotAdjustError(e) });
-      }
+      const out = outOfStockResponse(e);
+      if (out) return res.status(409).json(out);
       throw e;
     }
 
@@ -589,6 +498,8 @@ function createLogRouter(db) {
   /**
    * Update an existing entry (used for editing past days).
    * Date is intentionally not editable here to avoid accidental day moves.
+   * Uses left on a meal-prep template and prepped-batch grams follow the edit
+   * (see logEntries.updateEntry).
    */
   router.put('/:id', (req, res) => {
     const userId = uid(req);
@@ -603,17 +514,11 @@ function createLogRouter(db) {
       return res.status(404).json({ error: 'Log entry not found' });
     }
 
-    const recipe_id = Object.prototype.hasOwnProperty.call(req.body, 'recipe_id')
-      ? req.body.recipe_id
-      : existing.recipe_id;
-    const time_min = Object.prototype.hasOwnProperty.call(req.body, 'time_min')
-      ? req.body.time_min
-      : existing.time_min;
-    const servings = Object.prototype.hasOwnProperty.call(req.body, 'servings')
-      ? req.body.servings
-      : existing.servings;
-    const notes = Object.prototype.hasOwnProperty.call(req.body, 'notes') ? req.body.notes : existing.notes;
-    const { slot_selections, log_slot_customizations, ingredients } = req.body;
+    const has = key => Object.prototype.hasOwnProperty.call(req.body, key);
+    const recipe_id = has('recipe_id') ? req.body.recipe_id : existing.recipe_id;
+    const time_min = has('time_min') ? req.body.time_min : existing.time_min;
+    const servings = has('servings') ? req.body.servings : existing.servings;
+    const notes = has('notes') ? req.body.notes : existing.notes;
 
     if (!recipe_id || servings == null) {
       return res.status(400).json({ error: 'Missing required fields: recipe_id, servings' });
@@ -621,236 +526,51 @@ function createLogRouter(db) {
     const fullRecipe = db.prepare('SELECT * FROM recipes WHERE id = ? AND user_id = ?').get(recipe_id, userId);
     if (!fullRecipe) return res.status(404).json({ error: 'Recipe not found' });
 
-    const t = normalizeTimeMin(time_min);
-
     const recipeChanged = String(recipe_id) !== String(existing.recipe_id);
-    const hasReceipt = Array.isArray(ingredients) && ingredients.length > 0;
-    const slots = listVariableSlotsFromRecipeRow(fullRecipe);
+    const hasReceipt = Array.isArray(req.body.ingredients) && req.body.ingredients.length > 0;
     const selectionUpdate = recipeChanged || hasReceipt || hasSlotPayload(req.body);
 
-    // Limited-use accounting for edits — mirrors the POST decrement and the
-    // DELETE restore so remaining_uses stays honest however an entry changes:
-    // servings up consumes the delta (409 when not enough remain), servings
-    // down hands the difference back, and a recipe swap restores the old
-    // template before charging the new one. Runs inside the same transaction
-    // as the entry UPDATE. Throws 'LIMIT_USES' when uses run out.
-    const usesOf = s => Math.max(1, Math.ceil(Number(s) || 1));
-    const consumeLimited = db.prepare(
-      `UPDATE recipes
-       SET remaining_uses = remaining_uses - ?,
-           is_archived = CASE WHEN remaining_uses - ? <= 0 THEN 1 ELSE is_archived END
-       WHERE id = ? AND user_id = ? AND recipe_kind = 'limited' AND remaining_uses IS NOT NULL AND remaining_uses >= ?`
-    );
-    const restoreLimited = db.prepare(
-      `UPDATE recipes
-       SET remaining_uses = CASE
-             WHEN max_uses IS NOT NULL THEN MIN(max_uses, remaining_uses + ?)
-             ELSE remaining_uses + ?
-           END,
-           is_archived = CASE WHEN remaining_uses <= 0 THEN 0 ELSE is_archived END
-       WHERE id = ? AND user_id = ? AND recipe_kind = 'limited' AND remaining_uses IS NOT NULL`
-    );
-    const isLimited = r => r && r.recipe_kind === 'limited' && r.remaining_uses != null;
-    function adjustLimitedUses() {
-      if (recipeChanged) {
-        const oldRecipe = db.prepare('SELECT * FROM recipes WHERE id = ? AND user_id = ?').get(existing.recipe_id, userId);
-        if (isLimited(oldRecipe)) {
-          const back = usesOf(existing.servings);
-          restoreLimited.run(back, back, oldRecipe.id, userId);
-        }
-        if (isLimited(fullRecipe)) {
-          const need = usesOf(servings);
-          if (consumeLimited.run(need, need, fullRecipe.id, userId, need).changes === 0) {
-            throw new Error('LIMIT_USES');
-          }
-        }
-        return;
+    const patch = {
+      recipe_id,
+      time_min: normalizeTimeMin(time_min),
+      servings: Number(servings),
+      notes: notes ?? null,
+    };
+    if (selectionUpdate) {
+      let nutrition;
+      try {
+        nutrition = resolveRecipeLogNutrition(db, userId, fullRecipe, req.body, {
+          existingSlotJson: existing.slot_selections_json,
+          recipeChanged,
+          isEdit: true,
+        });
+      } catch (e) {
+        return res.status(400).json({ error: mapSlotAdjustError(e) });
       }
-      if (!isLimited(fullRecipe)) return;
-      const delta = usesOf(servings) - usesOf(existing.servings);
-      if (delta > 0) {
-        if (consumeLimited.run(delta, delta, fullRecipe.id, userId, delta).changes === 0) {
-          throw new Error('LIMIT_USES');
-        }
-      } else if (delta < 0) {
-        restoreLimited.run(-delta, -delta, fullRecipe.id, userId);
-      }
+      Object.assign(patch, recipeEntryColumns(fullRecipe, nutrition), {
+        // Part B: clear any legacy frozen meal micros; reads live-scale from ingredients.
+        micros_json: null,
+      });
     }
 
-    if (selectionUpdate) {
-      let perServing;
-      let slotJson = null;
-      let resolvedSlots = null;
-      let recipeRows = [];
-      let ingredientsJson = null;
-
-      if (hasReceipt) {
-        try {
-          const resolved = resolveReceiptForLog(db, ingredients, userId);
-          perServing = resolved.perServing;
-          recipeRows = resolved.rows;
-          ingredientsJson = ingredientsJsonFromRows(recipeRows);
-          slotJson = null;
-        } catch (e) {
-          return res.status(400).json({ error: mapSlotAdjustError(e) });
-        }
-      } else if (hasSlotPayload(req.body) && slots.length > 0) {
-        try {
-          resolvedSlots = resolveSlotsForLog(
-            db,
-            fullRecipe,
-            slot_selections,
-            log_slot_customizations,
-            existing.slot_selections_json,
-            recipeChanged,
-            userId
-          );
-          perServing = adjustPerServingMacrosForResolvedSlots(db, fullRecipe, resolvedSlots, userId);
-          slotJson = JSON.stringify(resolvedSlots);
-        } catch (e) {
-          return res.status(400).json({ error: mapSlotAdjustError(e) });
-        }
-        recipeRows = safeRecipeIngredientRows(db, fullRecipe, resolvedSlots, userId);
-        ingredientsJson = ingredientsJsonFromRows(recipeRows);
-      } else {
-        try {
-          const fromTemplate = receiptFromRecipeTemplate(db, fullRecipe, userId);
-          if (fromTemplate) {
-            perServing = fromTemplate.perServing;
-            recipeRows = fromTemplate.rows;
-            ingredientsJson = ingredientsJsonFromRows(recipeRows);
-            slotJson = null;
-          } else {
-            perServing = {
-              calories: fullRecipe.calories,
-              protein_g: fullRecipe.protein_g,
-              carbs_g: fullRecipe.carbs_g,
-              fat_g: fullRecipe.fat_g,
-              fiber_g: fullRecipe.fiber_g,
-            };
-            recipeRows = safeRecipeIngredientRows(db, fullRecipe, null, userId);
-            ingredientsJson = ingredientsJsonFromRows(recipeRows);
-          }
-        } catch (e) {
-          return res.status(400).json({ error: mapSlotAdjustError(e) });
-        }
-      }
-      try {
-        db.transaction(() => {
-          adjustLimitedUses();
-          applyUsageMap(db, userId, usageFromEntry(existing), -1);
-          db.prepare(
-            `UPDATE log_entries
-             SET recipe_id = ?, time_min = ?, servings = ?, notes = ?,
-                 recipe_name = ?, serving_size = ?, recipe_calories = ?, recipe_protein_g = ?, recipe_carbs_g = ?, recipe_fat_g = ?, recipe_fiber_g = ?, recipe_is_quick_food = ?,
-                 slot_selections_json = ?, ingredients_json = ?
-             WHERE id = ? AND user_id = ?`
-          ).run(
-            recipe_id,
-            t,
-            Number(servings),
-            notes ?? null,
-            fullRecipe.name,
-            fullRecipe.serving_size,
-            perServing.calories,
-            perServing.protein_g,
-            perServing.carbs_g,
-            perServing.fat_g,
-            perServing.fiber_g,
-            fullRecipe.is_quick_food ? 1 : 0,
-            slotJson,
-            ingredientsJson,
-            id,
-            userId
-          );
-          applyUsageMap(
-            db,
-            userId,
-            usageFromResolvedRows(recipeRows, servings),
-            1
-          );
-        })();
-      } catch (e) {
-        if (e.message === 'LIMIT_USES') {
-          return res.status(409).json({ error: 'No remaining uses for this meal template.' });
-        }
-        if (e.code === 'PREPPED_BATCH_EXHAUSTED' || e.code === 'PREPPED_BATCH_NOT_FOUND') {
-          return res.status(409).json({ error: mapSlotAdjustError(e) });
-        }
-        throw e;
-      }
-
-      // Part B: clear any legacy frozen meal micros; reads live-scale from ingredients.
-      db.prepare('UPDATE log_entries SET micros_json = NULL WHERE id = ? AND user_id = ?').run(id, userId);
-    } else {
-      try {
-        db.transaction(() => {
-          adjustLimitedUses();
-          const servingsChanged = Number(servings) !== Number(existing.servings);
-          if (servingsChanged && existing.ingredients_json) {
-            let rows;
-            try { rows = JSON.parse(existing.ingredients_json); } catch { rows = []; }
-            applyUsageMap(db, userId, usageFromResolvedRows(rows, existing.servings), -1);
-            applyUsageMap(db, userId, usageFromResolvedRows(rows, servings), 1);
-          }
-          db.prepare('UPDATE log_entries SET recipe_id = ?, time_min = ?, servings = ?, notes = ? WHERE id = ? AND user_id = ?').run(
-            recipe_id,
-            t,
-            Number(servings),
-            notes ?? null,
-            id,
-            userId
-          );
-        })();
-      } catch (e) {
-        if (e.message === 'LIMIT_USES') {
-          return res.status(409).json({ error: 'No remaining uses for this meal template.' });
-        }
-        if (e.code === 'PREPPED_BATCH_EXHAUSTED' || e.code === 'PREPPED_BATCH_NOT_FOUND') {
-          return res.status(409).json({ error: mapSlotAdjustError(e) });
-        }
-        throw e;
-      }
+    try {
+      logEntries.updateEntry(db, userId, id, patch);
+    } catch (e) {
+      const out = outOfStockResponse(e);
+      if (out) return res.status(409).json(out);
+      throw e;
     }
 
     res.json(logEntryResponse(db, userId, id));
   });
 
+  // Deleting a log means "I didn't eat it": the service hands meal-prep uses
+  // and prepped-batch grams back.
   router.delete('/:id', (req, res) => {
     const userId = uid(req);
-    const entry = db
-      .prepare('SELECT * FROM log_entries WHERE id = ? AND user_id = ? AND COALESCE(is_deleted, 0) = 0')
-      .get(req.params.id, userId);
-    if (!entry) {
+    if (!logEntries.softDeleteEntry(db, userId, req.params.id)) {
       return res.status(404).json({ error: 'Log entry not found' });
     }
-
-    // Deleting a log means "I didn't eat it" — hand the consumed servings back
-    // to a limited template (mirror of the decrement on POST), capped at
-    // max_uses. Un-archive only when the template was exhausted (remaining 0),
-    // so a manually archived template stays archived. Note: column references
-    // in SET expressions read the pre-update values.
-    const restoreLimited = db.prepare(
-      `UPDATE recipes
-       SET remaining_uses = CASE
-             WHEN max_uses IS NOT NULL THEN MIN(max_uses, remaining_uses + ?)
-             ELSE remaining_uses + ?
-           END,
-           is_archived = CASE WHEN remaining_uses <= 0 THEN 0 ELSE is_archived END
-       WHERE id = ? AND user_id = ? AND recipe_kind = 'limited' AND remaining_uses IS NOT NULL`
-    );
-
-    db.transaction(() => {
-      applyUsageMap(db, userId, usageFromEntry(entry), -1);
-      db.prepare(
-        `UPDATE log_entries SET is_deleted = 1 WHERE id = ? AND user_id = ?`
-      ).run(entry.id, userId);
-      if (entry.recipe_id != null) {
-        const uses = Math.max(1, Math.ceil(Number(entry.servings) || 1));
-        restoreLimited.run(uses, uses, entry.recipe_id, userId);
-      }
-    })();
-
     res.status(204).send();
   });
 
