@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { estimateMacros } from '@shared/api/ai';
 import { createCustomLog, createLogEntry } from '@shared/api/log';
 import { createRecipe, fetchRecipes, updateRecipe } from '@shared/api/recipes';
@@ -709,6 +709,20 @@ export default function AiMacroLogger({ inModal = false, onClose, onLogged, init
           <p className="page-subtitle ai-logger__subtitle">
             Speak or type what you ate in plain language. We’ll jot it down — including matching a saved recipe if you name one.
           </p>
+        </Reveal>
+      )}
+
+      {!inModal && (
+        <Reveal delay={30} className="card" style={{ marginBottom: 16 }}>
+          <div className="data-export-row" style={{ marginTop: 0, paddingTop: 0, borderTop: 0 }}>
+            <div className="data-export-row__copy">
+              <div className="data-export-row__title">Rather use your own AI?</div>
+              <div className="data-export-row__sub">
+                Connect Claude and log meals by chatting with it. It writes straight into your notebook.
+              </div>
+            </div>
+            <Link to="/plan/connect" className="btn-secondary">Connect your AI</Link>
+          </div>
         </Reveal>
       )}
 

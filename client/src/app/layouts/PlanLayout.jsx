@@ -30,6 +30,12 @@ export default function PlanLayout() {
           >
             Profile
           </NavLink>
+          <NavLink
+            to="/plan/connect"
+            className={({ isActive }) => `plan-tab${isActive || is('connect') ? ' is-active' : ''}`}
+          >
+            Connect AI
+          </NavLink>
         </div>
       </div>
 

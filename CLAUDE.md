@@ -159,10 +159,11 @@ and `@` → `src`); within a feature use relative paths. Import a cross-cutting 
 | `/training/schedule` | GymSchedule | Weekly template assignments |
 | `/training/workouts` | GymWorkouts | Template builder, exercise library |
 | `/training/progress` | GymProgress | Charts, 1RM, filters |
-| `/plan` | Plan shell | Sub-nav for Goals / Report / Profile |
+| `/plan` | Plan shell | Sub-nav for Goals / Report / Profile / Connect AI |
 | `/plan/goals` | Goals | Weekly macro targets with min/max ranges |
 | `/plan/report` | Report | PDF export of intake for a date range |
 | `/plan/profile` | Profile | Physical stats, unit prefs, dashboard toggles |
+| `/plan/connect` | Connect your AI | Make/revoke MCP connector keys, per-app setup steps, starter prompts (`/connect` redirects here). Linked from Profile and the AI logger |
 
 **Navigation shape.** Every top-level nav item is a **direct link** — there are no dropdowns
 (desktop `Navbar`) and no bottom sheets (mobile `BottomNav`); both were removed once their groups
