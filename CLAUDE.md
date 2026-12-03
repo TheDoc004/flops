@@ -112,8 +112,7 @@ nutrition-tracker/
 │       ├── log.js            # Meal log (daily entries, quick-food, range queries)
 │       ├── goals.js          # Versioned weekly macro goals (min/max ranges)
 │       ├── profile.js        # User profile + body weight log
-│       ├── training.js       # Training schedule, overrides, daily context, feedback
-│       ├── workouts.js       # Workout presets, exercise library, exercise logs, progress
+│       ├── gym.js            # Gym: exercises, templates, sessions, sets, schedule, progress
 │       └── labelIngredients.js # Ingredient library CRUD + OCR use tracking
 │
 ├── client/src/               # feature-based layout
@@ -193,31 +192,9 @@ group.
 - `PUT /api/body-weights` — upsert a day's weight
 - `DELETE /api/body-weights/:date`
 
-### Training
-- `GET /api/training/schedule` — full 7-day recurring schedule
-- `PUT /api/training/schedule` — upsert all 7 days (each row has preset_id)
-- `GET /api/training/today?date=&weekday=` — resolves override → schedule → none
-- `GET /api/training/override?date=`
-- `PUT /api/training/override`
-- `DELETE /api/training/override/:date`
-- `GET /api/training/daily-context?date=` — rest|light_cardio|medium|heavy_lifting|heavy_cardio (no client consumer yet; future Training Today view)
-- `PUT /api/training/daily-context`
-- `GET /api/training/feedback?date=`
-- `PUT /api/training/feedback`
-
-### Workouts
-- `GET /api/workouts/exercise-library` — structured exercise catalog (muscle groups, movement type, equipment)
-- `GET /api/workouts/presets` — list user's workout presets
-- `POST /api/workouts/presets`
-- `PUT /api/workouts/presets/:id`
-- `DELETE /api/workouts/presets/:id` — soft delete
-- `GET /api/workouts/presets/:id/exercises` — ordered exercise list
-- `POST /api/workouts/presets/:id/exercises`
-- `DELETE /api/workouts/exercises/:id`
-- `GET /api/workouts/today?date=` — which preset was selected for a date
-- `PUT /api/workouts/today` — set today's preset
-- `POST /api/workouts/logs` — log a single exercise (weight/reps/sets)
-- `GET /api/workouts/progress?exercise_name=` — historical logs for an exercise
+### Training / Workouts (legacy, removed)
+The old `/api/training` and `/api/workouts` routes were removed (Dec 2026); the gym UI uses
+`/api/gym`. Their tables (below) are kept: `/api/me/export` and account delete still cover them.
 
 ### Micronutrient key set (v2, 2026-07-30)
 28 canonical keys — vitamins incl. the B-complex and E/K, minerals incl. selenium/copper/manganese/phosphorus/iodine, omega-3s (ALA/EPA/DHA), fiber, choline. Single source of truth: `client/src/shared/config/microNutrients.js`, mirrored in `server/microNutrients.js` (keys encode units: `_g`/`_mg`/`_mcg`). AI prompt schemas are GENERATED from `MICRO_KEYS`, so adding a key automatically reaches estimation, label scan, and name-estimate prompts — but DSLD `GROUP_TO_KEY` and OFF `MICRO_SOURCES` must be taught new names by hand. DSLD label parsing walks `nestedRows` (fish-oil labels bury EPA/DHA under Total Fat). v1 blobs simply carry fewer keys; expansion is additive.
@@ -283,7 +260,7 @@ Kinds are mirrored in `client/src/features/adherence/phaseMeta.js`.
 
 **Micronutrient precedence (log time).** `server/labelMicros.js` sums micros from logged rows whose `label_ingredient_id` has a stored `micros_json` (captured on barcode import, per serving), scaled by the amount logged. The AI estimator is asked only about the remaining rows, and results merge **per nutrient** — a measured value always beats an estimate. All rows covered → no AI call and `high` confidence; a partial mix stores `medium`.
 
-### Training / Workouts
+### Training / Workouts (legacy tables — no routes; kept for export/delete)
 `exercise_library` — `id, name, primary_muscle, secondary_muscles (JSON array), movement_type (push|pull|legs|core|cardio), equipment (barbell|dumbbell|cable|bodyweight|machine)` — seeded with ~54 common exercises; not user-editable yet
 
 `workout_presets` — `id, user_id, name, intensity_label, notes, is_deleted`
@@ -312,8 +289,8 @@ ingredient for any option. This is handled by `server/recipeIngredients.js` and 
 **API:** `server/routes/gym.js` — exercises, templates, sessions, sets, schedule, progress,
 1RM helpers, duration activity sessions. Client wrappers in `client/src/shared/api/gym.js` (if present).
 
-**Legacy:** `server/routes/training.js` and `workouts.js` remain from the old preset logger;
-new gym UI uses **`gym.js`**. Do not wire nutrition to training data yet (Phase 3).
+**Legacy:** the old preset logger's routes (`training.js`, `workouts.js`) were removed in Dec 2026;
+their tables stay for the data export. The gym UI uses **`gym.js`**. Do not wire nutrition to training data yet (Phase 3).
 
 Phase 3 (future): Cross-app intelligence via a dedicated bridge layer. See
 `docs/future/nutrition-training-bridge.md`. Never import one domain's internals into the other.

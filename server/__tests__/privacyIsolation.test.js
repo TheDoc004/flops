@@ -687,10 +687,13 @@ async function seedExtras(app, user, h, tag) {
     name: `${tag} rice batch`, total_weight_g: 600,
     total_calories: 780, total_protein_g: 16, total_carbs_g: 170, total_fat_g: 2,
   }).expect(201);
-  await request(app).put('/api/training/schedule').set(h)
-    .send({ schedule: [{ weekday: 1, enabled: 1, workout_type: `${tag} lift` }] }).expect(200);
-  await request(app).put('/api/training/feedback').set(h)
-    .send({ date: DAY, energy: 'good', notes: `${tag} felt strong` }).expect(200);
+  // The old /api/training routes are gone, but their tables still hold data
+  // that export and delete must cover, so seed them directly.
+  const db = app.locals.db;
+  db.prepare('INSERT INTO training_schedule (user_id, weekday, enabled, workout_type) VALUES (?, 1, 1, ?)')
+    .run(user.id, `${tag} lift`);
+  db.prepare('INSERT INTO training_feedback (user_id, date, energy, notes) VALUES (?, ?, ?, ?)')
+    .run(user.id, DAY, 'good', `${tag} felt strong`);
   await request(app).post('/api/problem-reports').set(h)
     .send({ text: `${tag} chart looked blank`, route: '/history' }).expect(201);
   return user;
