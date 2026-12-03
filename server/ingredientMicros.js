@@ -20,6 +20,7 @@
 
 const { MICRO_KEYS, buildMicrosBlob } = require('./microNutrients');
 const { estimateMicrosFromIngredients } = require('./microEstimateService');
+const { hasAiQuota, recordAiUsage } = require('./aiUsage');
 
 function parseBlob(micros_json) {
   if (!micros_json) return null;
@@ -139,9 +140,11 @@ function completeBlob(stored, estimated) {
  *
  * @param {object} [opts]
  * @param {Function} [opts.estimate] injectable estimator (tests)
+ * @param {boolean} [opts.metered] count the AI call against the user's monthly
+ *   cap, and skip it when they are over the cap
  * @returns {Promise<'completed'|'skipped'|'failed'>}
  */
-async function completeIngredientMicros(db, userId, id, { estimate = estimateMicrosFromIngredients } = {}) {
+async function completeIngredientMicros(db, userId, id, { estimate = estimateMicrosFromIngredients, metered = false } = {}) {
   try {
     const select = db.prepare(
       `SELECT id, name, brand_name, serving_size_text, grams_per_serving, calories, protein_g, carbs_g, fat_g, fiber_g,
@@ -151,8 +154,14 @@ async function completeIngredientMicros(db, userId, id, { estimate = estimateMic
     const ing = select.get(id, userId);
     if (!ing || isComplete(ing.micros_json)) return 'skipped';
 
+    // The user's save already went through; over the cap the completion just
+    // doesn't happen.
+    if (metered && !hasAiQuota(db, userId)) return 'skipped';
+
     const line = servingLine(ing);
-    const estimated = scaleEstimate(await estimate([line]), line.scale);
+    const raw = await estimate([line]);
+    if (metered && raw) recordAiUsage(db, userId);
+    const estimated = scaleEstimate(raw, line.scale);
     if (!estimated?.micros) return 'failed';
 
     // Re-read: the row may have been edited while the estimate was in flight.
@@ -170,7 +179,8 @@ async function completeIngredientMicros(db, userId, id, { estimate = estimateMic
 }
 
 /**
- * Fire-and-forget completion after an ingredient is created or edited. Off in
+ * Fire-and-forget completion after an ingredient is created or edited (app or
+ * MCP), counted against that user's monthly AI cap. Off in
  * tests: they exercise completeIngredientMicros directly, and a background AI
  * call must not outlive a test's database.
  */
@@ -178,7 +188,7 @@ function scheduleIngredientMicrosCompletion(db, userId, id) {
   if (process.env.NODE_ENV === 'test') return;
   if (!Number.isInteger(Number(id)) || Number(id) <= 0) return;
   setImmediate(() => {
-    completeIngredientMicros(db, userId, Number(id)).catch(() => {});
+    completeIngredientMicros(db, userId, Number(id), { metered: true }).catch(() => {});
   });
 }
 

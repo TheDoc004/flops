@@ -566,7 +566,7 @@ that collision is gone either way.)
 
 Separate gym dashboard at `/training`. Routes: Today, Schedule, Workouts, Progress.
 Backend: `/api/gym/*` in `server/routes/gym.js`. Client: `client/src/features/training-workouts/`.
-Legacy `training.js` + `workouts.js` exist; new UI uses `gym.js`. **No bridge to nutrition yet.**
+Legacy `training.js` + `workouts.js` routes were removed (Dec 2026; tables kept for export); the UI uses `gym.js`. **No bridge to nutrition yet.**
 
 ### Marketing, auth, coach, supplements, barcode, AI
 
