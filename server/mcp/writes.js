@@ -31,6 +31,7 @@ const {
 const { isMassUnit, amountInBasisUnit, basisUnitFor } = require('../unitConvert');
 const { labelMicrosForRows, storedMicros } = require('../labelMicros');
 const { scheduleIngredientMicrosCompletion } = require('../ingredientMicros');
+const { fiberFromMicros } = require('../ingredientFiber');
 const logEntries = require('../logEntries');
 
 const NUTRITION_SOURCES = new Set(['label', 'database', 'estimate']);
@@ -537,7 +538,8 @@ function resolveMealItem(db, userId, item, mealWeightBasis, index, refMap) {
       protein_g: round(raw.protein_g, 2),
       carbs_g: round(raw.carbs_g, 2),
       fat_g: round(raw.fat_g, 2),
-      fiber_g: row.fiber_g == null ? null : round(raw.fiber_g, 2),
+      // raw.fiber_g already falls back to the row's micros fiber (null = unknown).
+      fiber_g: raw.fiber_g == null ? null : round(raw.fiber_g, 2),
     };
     const storedUnit = hasGrams ? 'g' : unit;
     return {
@@ -657,6 +659,9 @@ function resolveMealItem(db, userId, item, mealWeightBasis, index, refMap) {
     });
     if (m.error) return { error: `items[${index}]: ${m.error}` };
     micros_per_100g = working.micros_per_100g;
+    // No fiber macro but fiber in the micros: use it (both per 100 g), so the
+    // meal and the new library row carry the same fiber.
+    if (per100.fiber_g == null) per100.fiber_g = fiberFromMicros(micros_per_100g);
   }
   return {
     item: {
@@ -1138,6 +1143,9 @@ function addFoodItem(db, userId, args = {}, { skipAudit = false, refMap = null }
     if (![per100.calories, per100.protein_g, per100.carbs_g, per100.fat_g].every(Number.isFinite)) {
       return { error: 'per-100g macros are required' };
     }
+    // No fiber macro but fiber in micros_per_100g: store it in the macro column
+    // too (same per-100g basis, scaled to the serving below).
+    if (per100.fiber_g == null) per100.fiber_g = fiberFromMicros(args.micros_per_100g);
 
     const serving_size_text = String(args.serving_size_text || '').trim() || '100 g';
     let grams_per_serving;
@@ -1380,6 +1388,12 @@ function updateFoodItem(db, userId, args = {}, { skipAudit = false } = {}) {
     }
 
     if (!patch.name || !patch.serving_size_text) return { error: 'name and serving_size_text cannot be empty' };
+    // Fiber macro empty but the (new or kept) micros carry fiber: fill the
+    // macro column from them. Both are per stored serving.
+    if (patch.fiber_g == null || patch.fiber_g === '') {
+      const microsFiber = fiberFromMicros(microsJson);
+      patch.fiber_g = microsFiber == null ? null : round(microsFiber, 2);
+    }
 
     const doWrite = () => {
       db.prepare(

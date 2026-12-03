@@ -6,6 +6,7 @@ const {
   normalizeIngredientsBody: normalizeIngredientsBodyShared,
   resolvedIngredientRows,
 } = require('../recipeIngredients');
+const { sumKnownFiber } = require('../ingredientFiber');
 const {
   microsJsonFromIngredients,
   microsJsonPreferringLabels,
@@ -279,10 +280,13 @@ function createRecipesRouter(db) {
           protein_g: a.protein_g + (Number(r.protein_g) || 0),
           carbs_g: a.carbs_g + (Number(r.carbs_g) || 0),
           fat_g: a.fat_g + (Number(r.fat_g) || 0),
-          fiber_g: a.fiber_g + (Number(r.fiber_g) || 0),
         }),
-        { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0 }
+        { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0 }
       );
+      // Known fiber only: rows whose ingredient has no fiber anywhere add
+      // nothing, and all-unknown stays null rather than 0.
+      const fiber = sumKnownFiber(rows.map(r => r.fiber_g));
+      macros.fiber_g = fiber == null ? null : Math.round(fiber * 100) / 100;
 
       // Name-only recipes have no computable rows; their micros can still be
       // estimated from the ingredient names alone.

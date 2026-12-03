@@ -281,6 +281,8 @@ Kinds are mirrored in `client/src/features/adherence/phaseMeta.js`.
 ### Ingredients
 `label_ingredients` — `id, user_id, name, base_label, brand_name, serving_size_text, grams_per_serving, calories, protein_g, carbs_g, fat_g, fiber_g, photo_data_uri, source_type (manual|scanned_label|built_in|barcode), use_count, last_used_at, barcode, micros_json, grams_per_ml`
 
+**Fiber has one answer per ingredient.** `server/ingredientFiber.js` reads it: the `fiber_g` macro column when set, else `micros_json` fiber (both are per stored serving), else `null` — unknown, never 0. Every server path that computes meal fiber (log snapshots via `ingredientMacrosForAmount` / `macrosFromReceiptRows`, recipe nutrition, MCP `log_meal`, `get_day` / `get_log_range` totals, `search_ingredients`) goes through it, and sums count only the known values (all unknown → `null`). Ingredient writes (app and MCP) fill an empty `fiber_g` from micros; `server/scripts/backfill-fiber.js <db> [--apply]` (dry run by default) does the same for older rows.
+
 **Micronutrient precedence (log time).** `server/labelMicros.js` sums micros from logged rows whose `label_ingredient_id` has a stored `micros_json` (captured on barcode import, per serving), scaled by the amount logged. The AI estimator is asked only about the remaining rows, and results merge **per nutrient** — a measured value always beats an estimate. All rows covered → no AI call and `high` confidence; a partial mix stores `medium`.
 
 ### Training / Workouts
