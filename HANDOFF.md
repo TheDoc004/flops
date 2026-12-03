@@ -1,6 +1,6 @@
 # FLOPS — Handoff / Current State
 
-_Last updated: 2026-12-03 (per-user MCP connector keys; Connect your AI page)_
+_Last updated: 2026-12-03 (per-user MCP connector keys; Connect your AI page; MCP instructions)_
 _Last updated: 2026-11-23 (MCP `update_goals` reviewed + end-to-end MCP tests; grams_per_serving micros-rescale bug investigated + audit script; update_food_item `no_change` flag + diff/revert tests; diet-phase calendar badges; MCP batch search + compact write responses; ingredient density `grams_per_ml`; trimmed food-update responses; search ranking; rounded totals; trimmed meal-write responses; meal prep add-ons; recipe adjust + get_recipe; micros AI-fill scaling fix)_
 _Last updated: 2026-10-24 (README.md + MIT LICENSE for open-source release — branch `noggin/flops/readme-mit-license-ab15dc-1`, awaiting 🔀)_
 _Last updated: 2026-10-20 (privacyIsolation "socket hang up" flake fixed in the test harness — branch `noggin/flops/stability-privacyisolation-tes-013e6a-1`, awaiting 🔀; 2026-10-19: Today 390px polish; 2026-10-18: Download my data: `GET /api/me/export` + Profile row — branch `noggin/flops/privacy-readiness-a-user-data--6ee8c6-1`, awaiting 🔀; earlier the same day: Report a problem, privacy isolation tests, demo seed)_
@@ -27,6 +27,14 @@ _current-state_ companion to it.
 ---
 
 ## Recent changes (read this first)
+
+**MCP instructions for any AI (2026-12-03, branch `feat/mcp-instructions`, builds on the Connect your AI PR):**
+- `/mcp` `initialize` now returns `instructions`: the logging rules the owner's Claude knew from its own
+  memory (search before creating, ask raw vs cooked, label numbers over estimates, `write_batch`,
+  Pacific-default dates, undo). Text lives in `SERVER_INSTRUCTIONS` in `mcp/createMcpServer.js`.
+- `list_recent_mcp_writes` leaves the audit before/after snapshots out by default (`include_details: true`
+  brings them back); the app route is unchanged. Test: `__tests__/mcpInstructions.test.js`.
+- Not done here: a per-user time zone for "today" (tools still default to Pacific).
 
 **Connect your AI page (2026-12-03, branch `feat/connect-your-ai`, builds on the per-user MCP keys PR):**
 - New `/plan/connect` (`client/src/features/connect-ai/`, Plan tab "Connect AI", `/connect` redirects):
