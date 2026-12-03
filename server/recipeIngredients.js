@@ -5,6 +5,7 @@
 
 const { amountInBasisUnit, canonicalUnit, loggableUnitsFor } = require('./unitConvert');
 const { macrosForBatchGrams } = require('./preppedBatchLib');
+const { ingredientFiberPerServing, fiberNumber } = require('./ingredientFiber');
 
 const OZ_TO_G = 28.349523125;
 
@@ -364,15 +365,21 @@ function servingsForIngredientAmount(ingRow, amountValue, unit) {
   return ingRow.tracking_type === 'unit' ? inBasis : null;
 }
 
+/**
+ * Macros for an amount of one library ingredient. fiber_g comes from
+ * ingredientFiberPerServing (macro column, else micros_json fiber) and is
+ * null when neither is known — unknown fiber is never reported as 0.
+ */
 function ingredientMacrosForAmount(ingRow, amountValue, unit) {
   const mult = servingsForIngredientAmount(ingRow, amountValue, unit);
   if (mult == null) return null;
+  const fiber = ingredientFiberPerServing(ingRow);
   return {
     calories: Number(ingRow.calories) * mult,
     protein_g: Number(ingRow.protein_g) * mult,
     carbs_g: Number(ingRow.carbs_g) * mult,
     fat_g: Number(ingRow.fat_g) * mult,
-    fiber_g: ingRow.fiber_g != null && ingRow.fiber_g !== '' ? Number(ingRow.fiber_g) * mult : 0,
+    fiber_g: fiber == null ? null : fiber * mult,
   };
 }
 
@@ -392,13 +399,22 @@ function r2(n) {
   return Math.round(Number(n) * 100) / 100;
 }
 
+/** r2 that keeps an unknown (null) value null instead of rounding it to 0. */
+function r2OrNull(n) {
+  return n == null ? null : r2(n);
+}
+
 /**
  * Sum macros from client/server receipt rows (already scaled).
  * Returns null if no usable macro fields exist.
+ *
+ * Fiber is summed over the rows that know it: a row with null/absent fiber
+ * adds nothing, and when no row knows its fiber the total is null (unknown),
+ * not 0.
  */
 function macrosFromReceiptRows(rows) {
   if (!Array.isArray(rows) || rows.length === 0) return null;
-  const tot = { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0 };
+  const tot = { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: null };
   let any = false;
   for (const r of rows) {
     if (!r || typeof r !== 'object') continue;
@@ -412,8 +428,8 @@ function macrosFromReceiptRows(rows) {
     tot.protein_g += p;
     tot.carbs_g += cb;
     tot.fat_g += f;
-    const fib = Number(r.fiber_g);
-    if (Number.isFinite(fib)) tot.fiber_g += fib;
+    const fib = fiberNumber(r.fiber_g);
+    if (fib != null) tot.fiber_g = (tot.fiber_g || 0) + fib;
   }
   if (!any) return null;
   return {
@@ -421,7 +437,7 @@ function macrosFromReceiptRows(rows) {
     protein_g: r2(tot.protein_g),
     carbs_g: r2(tot.carbs_g),
     fat_g: r2(tot.fat_g),
-    fiber_g: r2(tot.fiber_g),
+    fiber_g: r2OrNull(tot.fiber_g),
   };
 }
 
@@ -516,7 +532,7 @@ function resolveReceiptForLog(db, rawRows, userId) {
         protein_g: r2(m.protein_g),
         carbs_g: r2(m.carbs_g),
         fat_g: r2(m.fat_g),
-        fiber_g: r2(m.fiber_g),
+        fiber_g: r2OrNull(m.fiber_g),
         source: 'library',
         label_ingredient_id: lid,
       });
@@ -557,13 +573,26 @@ function resolveReceiptForLog(db, rawRows, userId) {
   return { rows, perServing };
 }
 
+/**
+ * A recipe's per-serving fiber after swapping one slot's default ingredient
+ * for the selected one. Unknown stays unknown: when neither side knows its
+ * fiber nothing changes. When the recipe's saved fiber is unknown, the result
+ * is the selected ingredient's known fiber (the only part that is known).
+ * Never below 0.
+ */
+function swapFiber(current, defFiber, selFiber) {
+  if (defFiber == null && selFiber == null) return current;
+  if (current == null) return selFiber == null ? null : selFiber;
+  return Math.max(0, current - (defFiber || 0) + (selFiber || 0));
+}
+
 function adjustPerServingMacrosForResolvedSlots(db, recipeRow, resolvedBySlot, userId) {
   const base = {
     calories: Number(recipeRow.calories),
     protein_g: Number(recipeRow.protein_g),
     carbs_g: Number(recipeRow.carbs_g),
     fat_g: Number(recipeRow.fat_g),
-    fiber_g: recipeRow.fiber_g != null && recipeRow.fiber_g !== '' ? Number(recipeRow.fiber_g) : 0,
+    fiber_g: fiberNumber(recipeRow.fiber_g),
   };
   const slots = listLoggingSlotsFromRecipeRow(recipeRow);
   if (slots.length === 0) return base;
@@ -603,7 +632,7 @@ function adjustPerServingMacrosForResolvedSlots(db, recipeRow, resolvedBySlot, u
     adj.protein_g += -mDef.protein_g + mSel.protein_g;
     adj.carbs_g += -mDef.carbs_g + mSel.carbs_g;
     adj.fat_g += -mDef.fat_g + mSel.fat_g;
-    adj.fiber_g += -mDef.fiber_g + mSel.fiber_g;
+    adj.fiber_g = swapFiber(adj.fiber_g, mDef.fiber_g, mSel.fiber_g);
   }
   return adj;
 }
@@ -634,7 +663,7 @@ function resolvedIngredientRows(db, recipeRow, resolvedBySlot, userId) {
       protein_g: r2(m.protein_g),
       carbs_g: r2(m.carbs_g),
       fat_g: r2(m.fat_g),
-      fiber_g: r2(m.fiber_g),
+      fiber_g: r2OrNull(m.fiber_g),
       source: 'library',
       label_ingredient_id: res.label_ingredient_id,
     });
@@ -702,6 +731,7 @@ module.exports = {
   gramsFromAmount,
   displayUnitForIngredient,
   ingredientMacrosForAmount,
+  ingredientFiberPerServing,
   servingsForIngredientAmount,
   amountFailureCode,
   macrosFromReceiptRows,

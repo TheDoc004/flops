@@ -4,6 +4,7 @@ const { normalizeBarcode } = require('../openFoodFactsService');
 const { buildMicrosBlob } = require('../microNutrients');
 const { normalizeGramsPerServingInput } = require('../gramsPerServing');
 const { scheduleIngredientMicrosCompletion } = require('../ingredientMicros');
+const { fillMacroFiberFromMicros } = require('../ingredientFiber');
 
 /**
  * Micros supplied with an ingredient come off the manufacturer's panel (barcode
@@ -159,6 +160,9 @@ function createLabelIngredientsRouter(db) {
         servings_per_container,
         grams_per_ml
       );
+    // No fiber macro but fiber in the micros (e.g. a barcode label): store it
+    // in the macro column too, so meals read one value.
+    fillMacroFiberFromMicros(db, userId, r.lastInsertRowid);
 
     const row = db
       .prepare(
@@ -248,6 +252,9 @@ function createLabelIngredientsRouter(db) {
       id,
       userId
     );
+    // Same as create: an empty fiber macro is filled from the micros the row
+    // now holds (sent with this edit or kept from before).
+    fillMacroFiberFromMicros(db, userId, id);
 
     const row = db.prepare(
       `SELECT id, user_id, name, base_label, brand_name, serving_size_text, grams_per_serving, calories, protein_g, carbs_g, fat_g, fiber_g,

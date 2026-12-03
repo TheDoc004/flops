@@ -6,6 +6,7 @@ const { MICRO_KEYS } = require('../microNutrients');
 const { basisUnitFor, loggableUnitsFor } = require('../unitConvert');
 const { doseMultiplier, scaleValues } = require('../supplementDose');
 const dietPhases = require('../dietPhases');
+const { ingredientFiberPerServing, sumKnownFiber, fiberNumber } = require('../ingredientFiber');
 const {
   isoDateOrNull,
   getLocalDateISO,
@@ -120,6 +121,18 @@ function sumMacros(entries) {
   }, emptyMacros()));
 }
 
+/**
+ * A day's meal fiber: the known per-serving fiber of each meal × its servings.
+ * Meals with unknown fiber add nothing; null when no meal knows its fiber.
+ */
+function sumMealFiber(entries) {
+  const total = sumKnownFiber((entries || []).map(e => {
+    const per = fiberNumber(e?.per_serving ? e.per_serving.fiber_g : e?.recipe_fiber_g);
+    return per == null ? null : per * (Number(e.servings) || 0);
+  }));
+  return total == null ? null : Math.round(total * 100) / 100;
+}
+
 function addMacros(a, b) {
   return roundMacroTotals({
     calories: (a?.calories || 0) + (b?.calories || 0),
@@ -214,7 +227,10 @@ function getDailySummaries(db, userId, start, end) {
               ROUND(SUM(le.servings * COALESCE(le.recipe_calories, r.calories, 0)), 1) AS calories,
               ROUND(SUM(le.servings * COALESCE(le.recipe_protein_g, r.protein_g, 0)), 2) AS protein_g,
               ROUND(SUM(le.servings * COALESCE(le.recipe_carbs_g, r.carbs_g, 0)), 2) AS carbs_g,
-              ROUND(SUM(le.servings * COALESCE(le.recipe_fat_g, r.fat_g, 0)), 2) AS fat_g
+              ROUND(SUM(le.servings * COALESCE(le.recipe_fat_g, r.fat_g, 0)), 2) AS fat_g,
+              -- Known fiber only: SUM skips meals with unknown (NULL) fiber and
+              -- is NULL when no meal that day knows its fiber.
+              ROUND(SUM(le.servings * COALESCE(le.recipe_fiber_g, r.fiber_g)), 2) AS fiber_g
          FROM log_entries le
          LEFT JOIN recipes r ON le.recipe_id = r.id
         WHERE le.user_id = ? AND le.date >= ? AND le.date <= ? AND ${LOG_ALIVE}
@@ -636,8 +652,10 @@ function per100FromServing(row) {
     protein_g: Math.round((Number(row.protein_g) || 0) * scale * 100) / 100,
     carbs_g: Math.round((Number(row.carbs_g) || 0) * scale * 100) / 100,
     fat_g: Math.round((Number(row.fat_g) || 0) * scale * 100) / 100,
-    fiber_g:
-      row.fiber_g == null ? null : Math.round((Number(row.fiber_g) || 0) * scale * 100) / 100,
+    fiber_g: (() => {
+      const fiber = ingredientFiberPerServing(row);
+      return fiber == null ? null : Math.round(fiber * scale * 100) / 100;
+    })(),
   };
 }
 
@@ -740,7 +758,8 @@ function shapeIngredient(r) {
       protein_g: r.protein_g,
       carbs_g: r.carbs_g,
       fat_g: r.fat_g,
-      fiber_g: r.fiber_g,
+      // Macro column, else the row's micros fiber (null = unknown).
+      fiber_g: ingredientFiberPerServing(r),
     },
     per_100g: per100FromServing({ ...r, grams_per_serving: servingGramsFor(r) }),
     has_micros: !!(micros?.micros && Object.keys(micros.micros).length),
@@ -1025,7 +1044,7 @@ function getGymProgress(db, userId, opts = {}) {
 function getDay(db, userId, dateRaw) {
   const date = isoDateOrNull(dateRaw) || getLocalDateISO();
   const entries = getLogEntries(db, userId, { date });
-  const mealTotals = sumMacros(entries);
+  const mealTotals = { ...sumMacros(entries), fiber_g: sumMealFiber(entries) };
   const supplements = getSupplementsForDate(db, userId, date);
   const combinedTotals = addMacros(mealTotals, supplements.totals);
   const goals = getGoalsForDate(db, userId, date);
