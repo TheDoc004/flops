@@ -39,3 +39,16 @@ sudo -u flops mv /var/lib/flops/nutrition.db.restore /var/lib/flops/nutrition.db
 sudo rm -f /var/lib/flops/nutrition.db-wal /var/lib/flops/nutrition.db-shm
 sudo systemctl start flops
 ```
+
+The API opens the database in WAL mode, so next to `nutrition.db` you will see `nutrition.db-wal`
+and `nutrition.db-shm` while it runs. Never copy the `.db` file alone while the API is up (recent
+writes can still be in `-wal`): use `flops-backup` (`sqlite3 .backup`, WAL-safe), or stop the API
+first. The restore above removes the old `-wal`/`-shm` so they can't be replayed onto the restored file.
+
+To see whether the declared foreign keys hold before ever enforcing them, run the read-only check
+on a copy, e.g. a gunzipped backup:
+
+```bash
+gunzip -c /var/lib/flops/backups/flops-YYYY-MM-DD_HHMM.db.gz > /tmp/fk-check.db
+cd /opt/flops/app/server && node scripts/check-foreign-keys.js /tmp/fk-check.db; rm -f /tmp/fk-check.db*
+```

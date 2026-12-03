@@ -28,12 +28,24 @@ function createAuthMiddleware(db) {
     });
   }
 
-  /** Sliding window rate limit per IP (and user when present). */
-  const hits = new Map();
+  /**
+   * Fixed-window rate limit. Each rateLimit() call keeps its own counts, keyed
+   * by IP + user and not by path, so /api/log/1 and /api/log/2 draw on one
+   * budget. Expired windows are swept at most once per window so the map only
+   * holds clients seen recently.
+   */
   function rateLimit({ windowMs = 60_000, max = 120 } = {}) {
-    return (req, res, next) => {
-      const key = `${req.ip || 'ip'}:${req.user?.id || 0}:${req.path}`;
+    const hits = new Map();
+    let lastSweep = Date.now();
+    function limiter(req, res, next) {
       const now = Date.now();
+      if (now - lastSweep > windowMs) {
+        for (const [k, b] of hits) {
+          if (now - b.start > windowMs) hits.delete(k);
+        }
+        lastSweep = now;
+      }
+      const key = `${req.ip || 'ip'}:${req.user?.id || 0}`;
       let bucket = hits.get(key);
       if (!bucket || now - bucket.start > windowMs) {
         bucket = { start: now, count: 0 };
@@ -44,7 +56,9 @@ function createAuthMiddleware(db) {
         return res.status(429).json({ error: 'Too many requests. Slow down.' });
       }
       next();
-    };
+    }
+    limiter.bucketCount = () => hits.size;
+    return limiter;
   }
 
   function aiGuard(req, res, next) {
