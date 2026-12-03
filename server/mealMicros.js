@@ -19,10 +19,13 @@ function withTimeout(promise, ms) {
   ]);
 }
 
-/** Estimate micros from an ingredient list -> micros_json string, or null. Best-effort; never throws. */
-async function microsJsonFromIngredients(ingredients) {
+/**
+ * Estimate micros from an ingredient list -> micros_json string, or null.
+ * Best-effort; never throws. `estimate` swaps the estimator (e.g. a metered one).
+ */
+async function microsJsonFromIngredients(ingredients, { estimate = estimateMicrosFromIngredients } = {}) {
   try {
-    const blob = await withTimeout(estimateMicrosFromIngredients(ingredients), MICRO_TIMEOUT_MS);
+    const blob = await withTimeout(estimate(ingredients), MICRO_TIMEOUT_MS);
     return blob ? JSON.stringify(blob) : null;
   } catch {
     return null; // micro estimation is optional — never block the caller
@@ -35,13 +38,13 @@ async function microsJsonFromIngredients(ingredients) {
  * barcode import) contribute measured values; only the rest are estimated, and
  * when every row is covered no AI call happens at all.
  */
-async function microsJsonPreferringLabels(db, ingredients, userId) {
+async function microsJsonPreferringLabels(db, ingredients, userId, { estimate } = {}) {
   const { micros: labelValues, covered, uncovered } = labelMicrosForRows(db, ingredients, userId);
-  if (covered.length === 0) return microsJsonFromIngredients(ingredients);
+  if (covered.length === 0) return microsJsonFromIngredients(ingredients, { estimate });
 
   let estimated = null;
   if (uncovered.length > 0) {
-    const json = await microsJsonFromIngredients(uncovered);
+    const json = await microsJsonFromIngredients(uncovered, { estimate });
     try {
       estimated = json ? JSON.parse(json)?.micros : null;
     } catch {

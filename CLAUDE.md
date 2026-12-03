@@ -73,6 +73,10 @@ Vite proxies `/api` → `localhost:3001` in dev. The SQLite DB lives at
 - **Multi-user with auth.** Each request resolves `req.user.id`. Legacy local data was migrated
   onto the first account. Isolation tests must keep user A off user B’s rows. Rate limiting and
   `ai_usage` caps protect paid AI routes — see `docs/future/deployment-and-mcp.md`.
+  Every AI call counts: `aiGuard` wraps `/api/ai` and the supplement scan/estimate routes;
+  background or side calls (ingredient micros completion, recipe nutrition estimate) go
+  through `server/aiUsage.js`, which counts them for the user who triggered them and skips
+  them quietly over the cap. A new AI call site must do one or the other.
 - **SQLite is synchronous.** `better-sqlite3` uses sync calls — no `.then()` on DB queries.
 - **Soft deletes.** Recipes use `is_deleted = 1`. Workout presets use `is_deleted = 1`. Never hard-delete things that log entries reference.
 - **Schema migrations** are inline in `server/db.js` using `PRAGMA table_info()` + conditional `ALTER TABLE`. Follow this pattern when adding columns to existing tables.
