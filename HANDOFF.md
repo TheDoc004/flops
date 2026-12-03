@@ -1,5 +1,6 @@
 # FLOPS — Handoff / Current State
 
+_Last updated: 2026-12-03 (per-user MCP connector keys)_
 _Last updated: 2026-11-23 (MCP `update_goals` reviewed + end-to-end MCP tests; grams_per_serving micros-rescale bug investigated + audit script; update_food_item `no_change` flag + diff/revert tests; diet-phase calendar badges; MCP batch search + compact write responses; ingredient density `grams_per_ml`; trimmed food-update responses; search ranking; rounded totals; trimmed meal-write responses; meal prep add-ons; recipe adjust + get_recipe; micros AI-fill scaling fix)_
 _Last updated: 2026-10-24 (README.md + MIT LICENSE for open-source release — branch `noggin/flops/readme-mit-license-ab15dc-1`, awaiting 🔀)_
 _Last updated: 2026-10-20 (privacyIsolation "socket hang up" flake fixed in the test harness — branch `noggin/flops/stability-privacyisolation-tes-013e6a-1`, awaiting 🔀; 2026-10-19: Today 390px polish; 2026-10-18: Download my data: `GET /api/me/export` + Profile row — branch `noggin/flops/privacy-readiness-a-user-data--6ee8c6-1`, awaiting 🔀; earlier the same day: Report a problem, privacy isolation tests, demo seed)_
@@ -26,6 +27,18 @@ _current-state_ companion to it.
 ---
 
 ## Recent changes (read this first)
+
+**Per-user MCP connector keys (2026-12-03, branch `feat/per-user-mcp-keys`, builds on #50):**
+- Any account can now connect its own AI to `/mcp`. `server/mcpKeys.js` owns the `mcp_keys` table
+  (created in `ensureAuthTables`): `POST /api/me/mcp-keys` makes a `flops_mcp_…` key (returned once,
+  only its SHA-256 stored), `GET` lists them without secrets, `DELETE /:id` revokes. Max 10 active.
+- `server/mcp/auth.js` checks a key first and maps it to its user; the legacy `MCP_API_TOKEN` +
+  `MCP_USER_ID` setup keeps working unchanged. `MCP_API_TOKEN` is now optional: unset means a
+  non-key credential gets 401 (it used to be 503). Session tokens are never accepted on `/mcp`.
+- `/mcp` has its own per-user limit in `createMcpRouter.js` (`MCP_RATE_LIMIT_PER_MIN`, default 120/min).
+- Account delete revokes the keys and records them in `account_deletions`; the export lists them
+  without secrets. Tests: `__tests__/mcpKeys.test.js`.
+- No client UI yet: the Connect your AI page is the next PR.
 
 **One write path for meal log rows (2026-12-03, branch `refactor/log-entry-service`, builds on #44):**
 - `server/logEntries.js` is the only code that inserts, edits, soft-deletes or restores a

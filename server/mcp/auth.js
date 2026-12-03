@@ -1,18 +1,29 @@
 /**
- * MCP connector auth — static credential from env, mapped to one FLOPS user.
+ * MCP connector auth. Two kinds of credential, checked in this order:
  *
- * MCP_API_TOKEN  — required for /mcp to accept requests
- * MCP_USER_ID     — optional; defaults to the first users.id (owner)
+ * 1. A per-user connector key (`flops_mcp_…`, see ../mcpKeys.js). Any FLOPS
+ *    account creates its own in Profile; /mcp serves that account only.
+ * 2. The legacy owner token from env, mapped to one FLOPS user:
+ *      MCP_API_TOKEN — optional now; when unset only per-user keys work
+ *      MCP_USER_ID   — optional; defaults to the first users.id (owner)
  *
- * Accepted credentials (either works):
- *   Authorization: Bearer <MCP_API_TOKEN>
- *   x-api-key: <MCP_API_TOKEN>
+ * An app session token is never accepted here.
+ *
+ * Either header carries the credential:
+ *   Authorization: Bearer <credential>
+ *   x-api-key: <credential>
  *
  * Prefer x-api-key in Claude's "Request headers" UI — using Authorization there
  * can make Claude incorrectly start an OAuth flow.
  */
 
+const crypto = require('crypto');
+const { isMcpKeyShaped, resolveMcpKey, touchMcpKey } = require('../mcpKeys');
+
 const ACCOUNT_DELETED = 'This account was deleted.';
+const BAD_CREDENTIAL =
+  'Invalid or missing MCP credential. Create a connector key in FLOPS (Profile → Connect your AI) and send it as '
+  + 'x-api-key: <key> or Authorization: Bearer <key>.';
 
 function resolveMcpUserId(db) {
   const raw = process.env.MCP_USER_ID;
@@ -51,22 +62,34 @@ function extractMcpCredential(req) {
   return extractBearerToken(req) || extractApiKeyHeader(req);
 }
 
+/** Constant-time string equality (via fixed-length digests). */
+function safeEqual(a, b) {
+  const da = crypto.createHash('sha256').update(String(a)).digest();
+  const db = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(da, db);
+}
+
 /**
- * Express middleware: require MCP_API_TOKEN via Bearer or x-api-key; attach req.mcpUserId.
+ * Express middleware: resolve the credential to a FLOPS user and attach
+ * req.mcpUserId (and req.mcpKeyId for a per-user key).
  */
 function createMcpAuthMiddleware(db) {
   return function mcpAuth(req, res, next) {
-    const expected = process.env.MCP_API_TOKEN;
-    if (!expected || !String(expected).trim()) {
-      return res.status(503).json({
-        error: 'MCP is not configured. Set MCP_API_TOKEN on the API service.',
-      });
+    const credential = extractMcpCredential(req);
+
+    if (isMcpKeyShaped(credential)) {
+      const hit = resolveMcpKey(db, credential);
+      if (!hit) return res.status(401).json({ error: BAD_CREDENTIAL });
+      try { touchMcpKey(db, hit.keyId); } catch { /* best effort */ }
+      req.mcpUserId = hit.userId;
+      req.mcpKeyId = hit.keyId;
+      return next();
     }
-    const token = extractMcpCredential(req);
-    if (!token || token !== expected) {
-      return res.status(401).json({
-        error: 'Invalid or missing MCP credential. Send Authorization: Bearer <token> or x-api-key: <token>.',
-      });
+
+    const expected = process.env.MCP_API_TOKEN;
+    const ownerTokenSet = !!(expected && String(expected).trim());
+    if (!credential || !ownerTokenSet || !safeEqual(credential, expected)) {
+      return res.status(401).json({ error: BAD_CREDENTIAL });
     }
     const resolved = resolveMcpUserId(db);
     if (resolved.error) {

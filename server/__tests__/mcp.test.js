@@ -22,14 +22,15 @@ describe('MCP /mcp auth', () => {
     else process.env.MCP_USER_ID = prevUser;
   });
 
-  it('returns 503 when MCP_API_TOKEN is unset', async () => {
+  it('returns 401 for a non-key credential when MCP_API_TOKEN is unset', async () => {
+    // Per-user connector keys still work without the env token (mcpKeys.test.js).
     delete process.env.MCP_API_TOKEN;
     const res = await request(app)
       .post('/mcp')
       .set('Authorization', 'Bearer anything')
       .send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
-    expect(res.status).toBe(503);
-    expect(res.body.error).toMatch(/MCP_API_TOKEN/);
+    expect(res.status).toBe(401);
+    expect(res.body.error).toMatch(/connector key/);
   });
 
   it('returns 401 without Bearer token', async () => {

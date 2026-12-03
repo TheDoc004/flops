@@ -4,6 +4,8 @@ const { exportNutrition, softDeleteNutrition } = require('../nutritionExport');
 const { exportGym, softDeleteGym } = require('../gymExport');
 const { startAccountDeleteChallenge, consumeAccountDeleteChallenge } = require('../authService');
 const { mailConfigured, sendOtpEmail } = require('../mail');
+const { listMcpKeys, revokeAllMcpKeys } = require('../mcpKeys');
+const { createMcpKeysRouter } = require('./mcpKeys');
 
 const EXPORT_VERSION = 2;
 const REPORT_COLUMNS = 'id, user_id, text, route, app_version, created_at, status';
@@ -23,6 +25,9 @@ function devMode() {
  */
 function createMeRouter(db) {
   const router = express.Router();
+
+  // Per-user MCP connector keys ("Connect your AI").
+  router.use('/mcp-keys', createMcpKeysRouter(db));
 
   router.get('/export', (req, res) => {
     const userId = uid(req);
@@ -74,6 +79,8 @@ function createMeRouter(db) {
       coach_links: coachLinks.map(l => ({ ...l, role: role(l) })),
       coach_suggestions: coachSuggestions.map(s => ({ ...s, role: role(s) })),
       mcp_writes: mcpWrites,
+      // Name, display prefix and dates only; key hashes never leave the server.
+      mcp_keys: listMcpKeys(db, userId, { includeRevoked: true }),
       problem_reports: problemReports,
     };
 
@@ -155,6 +162,7 @@ function createMeRouter(db) {
  * flags the user's own rows (nutrition and training, each from its own module),
  * ends coach links both ways, signs out every session, and records the audit row.
  * Nothing is hard-deleted except sessions and pending codes, which are credentials.
+ * MCP connector keys are revoked (kept for the record, never usable again).
  */
 function deleteAccount(db, userId, method) {
   const run = db.transaction(() => {
@@ -183,6 +191,7 @@ function deleteAccount(db, userId, method) {
       training: softDeleteGym(db, userId),
       coach_links: linkIds,
       problem_reports: reportIds,
+      mcp_keys: revokeAllMcpKeys(db, userId),
     };
 
     const email = db.prepare('SELECT email FROM users WHERE id = ?').get(userId)?.email;
