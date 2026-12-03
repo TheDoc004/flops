@@ -75,7 +75,15 @@ Vite proxies `/api` → `localhost:3001` in dev. The SQLite DB lives at
   `ai_usage` caps protect paid AI routes — see `docs/future/deployment-and-mcp.md`.
 - **SQLite is synchronous.** `better-sqlite3` uses sync calls — no `.then()` on DB queries.
 - **Soft deletes.** Recipes use `is_deleted = 1`. Workout presets use `is_deleted = 1`. Never hard-delete things that log entries reference.
-- **Schema migrations** are inline in `server/db.js` using `PRAGMA table_info()` + conditional `ALTER TABLE`. Follow this pattern when adding columns to existing tables.
+- **Schema migrations** live in `server/db.js`. `PRAGMA user_version` records how far a database is
+  migrated: the old `PRAGMA table_info()` + `ALTER TABLE` checks are the baseline (version 1) and run
+  only while `user_version` is below 1. New schema changes go in the numbered `MIGRATIONS` list
+  (next version number, use `addColumnIfMissing`), never back into the baseline. The existing
+  boot-time data repairs are in `ONE_OFF_REPAIRS` and run once per database (recorded in
+  `one_off_repairs`); a new repair that changes existing user data should ship as a
+  dry-run-by-default script in `server/scripts/`, not as a boot step. File databases run
+  in WAL mode (`-wal`/`-shm` files next to the `.db`); foreign keys are declared but enforcement is
+  left at the driver default (`node scripts/check-foreign-keys.js <db>` reports violations).
 - **Unit conversion lives in one place.** `client/src/shared/utils/unitConvert.js` and its
   CommonJS twin `server/unitConvert.js` decide what a unit means. Units belong to three
   families (mass / volume / count); within a family conversion is exact, and every crossing goes
