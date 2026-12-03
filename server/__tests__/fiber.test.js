@@ -263,13 +263,13 @@ describe('ingredient writes fill the fiber macro from micros', () => {
     const added = writes.addFoodItem(db, userId, {
       name: 'Chia seeds', weight_basis: 'raw', nutrition_source: 'label', grams_per_serving: 24,
       calories_per_100g: 486, protein_g_per_100g: 16.5, carbs_g_per_100g: 42, fat_g_per_100g: 30.7,
-      micros_per_100g: { fiber_g: 34.4 },
+      micros_per_100g: { fiber_g: 34.4 }, micros_confidence: 'high',
     });
     expect(added.error).toBeUndefined();
     expect(added.food.fiber_g).toBe(8.26);
 
     const rice = insertRice(db, userId);
-    const updated = writes.updateFoodItem(db, userId, { label_ingredient_id: rice, micros: { fiber_g: 0.4 } });
+    const updated = writes.updateFoodItem(db, userId, { label_ingredient_id: rice, micros: { fiber_g: 0.4 }, micros_confidence: 'medium' });
     expect(updated.error).toBeUndefined();
     expect(updated.after.fiber_g).toBe(0.4);
   });
