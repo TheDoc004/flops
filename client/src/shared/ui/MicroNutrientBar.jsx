@@ -36,7 +36,7 @@ export default function MicroNutrientBar({ nutrientKey, value = 0 }) {
         </span>
       </div>
       <div style={{ height: 8, background: s.track, borderRadius: 999, marginTop: 6, overflow: 'hidden' }}>
-        <div style={{ width: `${Math.min(s.fillPct * 100, 100)}%`, height: '100%', background: s.color, borderRadius: 999, transition: 'width 0.25s ease' }} />
+        <div style={{ width: '100%', height: '100%', background: s.color, transform: `scaleX(${Math.min(Math.max(Number(s.fillPct) || 0, 0), 1)})`, transformOrigin: 'left center', transition: 'transform 0.25s cubic-bezier(0.22, 1, 0.36, 1)' }} />
       </div>
       {(s.over || s.isWatch) && (
         <div style={{ fontSize: 11, color: s.textColor, marginTop: 3, fontWeight: 500 }}>{s.label}</div>

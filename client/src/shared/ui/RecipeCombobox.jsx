@@ -237,7 +237,7 @@ const RecipeCombobox = forwardRef(function RecipeCombobox({
                         width: '100%',
                         textAlign: 'left',
                         border: 'none',
-                        background: isActive ? '#eff6ff' : 'transparent',
+                        background: isActive ? 'var(--color-primary-subtle)' : 'transparent',
                         borderRadius: 8,
                         padding: '12px 10px',
                         cursor: 'pointer',

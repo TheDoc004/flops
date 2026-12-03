@@ -65,7 +65,7 @@ export default function MicroNutrientPanel({ values, confidence = null, coverage
             {confidence && (
               <span style={{
                 fontSize: 11, fontWeight: 600, color: 'var(--color-primary-ink)',
-                background: 'var(--color-primary-subtle)', border: '1px solid #bfdbfe',
+                background: 'var(--color-primary-subtle)', border: '1px solid var(--color-primary-border)',
                 borderRadius: 999, padding: '3px 10px',
               }}>
                 {CONF_LABEL[confidence] || confidence}

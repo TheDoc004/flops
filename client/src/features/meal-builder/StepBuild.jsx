@@ -80,7 +80,7 @@ export default function StepBuild({
               marginBottom: 16,
               padding: '14px 16px',
               background: 'var(--color-primary-subtle)',
-              border: '1px solid #bfdbfe',
+              border: '1px solid var(--color-primary-border)',
               borderRadius: 10,
             }}
           >

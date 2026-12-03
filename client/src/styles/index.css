@@ -8,16 +8,24 @@
    ============================================================ */
 :root {
   /* ── Color · brand ── */
-  --color-primary: #1d4ed8;          /* primary actions */
-  --color-primary-hover: #1e40af;
-  --color-primary-ink: #1e3a8a;      /* darker blue for headings */
-  --color-primary-subtle: #eff6ff;   /* selected rows, AI Estimate fill */
+  /* Brand: olive, sun and cream from the Flops lightbulb logo (Dec 2026).
+     Olive carries actions and ink; sun is a sparing accent (never text on
+     cream: 1.9:1); cream is the page. */
+  --color-primary: #385224;          /* primary actions (olive) — 7.5:1 on cream, 8.7:1 white-on */
+  --color-primary-hover: #26381a;    /* deep olive */
+  --color-primary-ink: #26381a;      /* headings, brand ink */
+  --color-primary-subtle: #eef1e3;   /* selected rows, AI Estimate fill */
+  --color-primary-subtle-hover: #e2e8d2;
+  --color-primary-border: #cdd6b8;   /* hairline around primary-subtle fills */
+  --color-brand-sun: #f6b828;        /* the bulb — accent fills only */
+  --color-brand-sun-subtle: #fdf1cf;
+  --color-brand-leaf: #6e8c3a;
   --color-danger: #dc2626;
   --color-danger-hover: #b91c1c;
   --color-secondary-bg: #f3f4f6;     /* .btn-secondary — cool neutral */
   --color-secondary-bg-hover: #e5e7eb;
   --color-secondary-border: #e5e7eb;
-  --color-link: #2563eb;             /* canonical link blue */
+  --color-link: #385224;             /* links share the olive ink */
   --color-success: #047a55;
   --color-warning-ink: #92400e;      /* caution text, e.g. "not counted" notes */
 
@@ -61,13 +69,13 @@
   --phase-other: #57534e;
 
   /* ── Typography · families ──
-     Warm & Friendly pairing: Nunito (headings / wordmark), Open Sans (UI + body). */
+     Pairing: Familjen Grotesk (headings / wordmark, same face as the logo), Open Sans (UI + body). */
   --font-sans: 'Open Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-display: 'Nunito', 'Open Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'Familjen Grotesk', 'Open Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-serif: var(--font-display);
 
   /* ── Typography · scale (28 / 16 / 15 / 13 / 12) ──
-     Page titles use Nunito at 28px. Everything else is Open Sans. */
+     Page titles use Familjen Grotesk at 28px. Everything else is Open Sans. */
   --text-page-title: 28px;
   --text-section: 16px;
   --text-subsection: 16px;
@@ -103,7 +111,7 @@
   --shadow-card: 0 1px 3px rgba(0,0,0,0.07);
   --shadow-pop: 0 4px 16px rgba(0,0,0,0.07);
   --shadow-modal: 0 8px 32px rgba(0,0,0,0.10);
-  --shadow-focus: 0 0 0 3px rgba(29, 78, 216, 0.2);
+  --shadow-focus: 0 0 0 3px rgba(56, 82, 36, 0.22);
 
   /* ── Motion ──
      Shared timing/easing. UI stays under 250ms; ease-out both ways. */
@@ -157,11 +165,13 @@ html[data-notebook-day="future"] {
   --color-text-muted: #c4c4c8;
   --color-text-faint: #a8a8b0;
   --color-warning-ink: #fbbf24;
-  --color-primary: #60a5fa;
-  --color-primary-hover: #93c5fd;
-  --color-primary-ink: #dbeafe;
-  --color-primary-subtle: #1e3a5f;
-  --color-link: #93c5fd;
+  --color-primary: #b5cc84;          /* light sage: 6.2:1 on the charcoal card */
+  --color-primary-hover: #cddca8;
+  --color-primary-ink: #e6edd3;
+  --color-primary-subtle: #33402a;
+  --color-primary-subtle-hover: #3d4d31;
+  --color-primary-border: #6e8c3a;
+  --color-link: #b5cc84;
   --color-success: #8fbfa8;
   --color-secondary-bg: #3f4246;
   --color-secondary-bg-hover: #4a4e52;
@@ -348,7 +358,7 @@ html[data-notebook-day="future"] {
 .ghost-slot:focus-visible {
   border-color: var(--color-secondary-border);
   color: var(--color-primary);
-  background: rgba(29, 78, 216, 0.04);
+  background: rgba(56, 82, 36, 0.04);
 }
 @media (prefers-reduced-motion: reduce) {
   .ghost-slot { animation: none; }
@@ -503,7 +513,7 @@ html[data-notebook-day="future"] {
 }
 
 /* ── Typography ── */
-/* Nunito (display) + Open Sans (UI) loaded via index.html. */
+/* Familjen Grotesk (display) + Open Sans (UI) loaded via index.html. */
 .font-display {
   font-family: var(--font-display);
 }
@@ -634,7 +644,7 @@ button:not(:disabled):active,
   font-weight: 600;
 }
 .btn-ai:hover {
-  background: #dbeafe;
+  background: var(--color-primary-subtle-hover);
   border-color: var(--color-border);
   box-shadow: none;
 }
@@ -652,41 +662,39 @@ button:not(:disabled):active,
 .btn-danger-ghost:hover:not(:disabled) { background: #fef2f2; }
 
 /* Off-today: cool charcoal secondary family, light type, no glow.
-   --color-primary is a sky blue for links; white-on-sky fails on Log Meal /
-   AI Submit. Give those fills a darker blue (or ice type on navy) so they
-   stay readable on the charcoal page. */
+   --color-primary is a light sage for links; white-on-sage fails on Log Meal /
+   AI Submit. Give those fills a mid olive (white type 6.1:1) so they stay
+   readable on the charcoal page. */
 html[data-notebook-day] .btn-primary {
-  background: #1d4ed8;
+  background: #4a6b2f;
   color: #f8fafc;
 }
 html[data-notebook-day] .btn-primary:hover:not(:disabled) {
-  background: #2563eb;
+  background: #56793a;
   color: #f8fafc;
 }
 html[data-notebook-day] .btn-ai {
-  background: #1e3a5f;
-  color: #dbeafe;
-  border-color: #60a5fa;
+  background: #33402a;
+  color: #e6edd3;
+  border-color: #6e8c3a;
   box-shadow: none;
 }
 html[data-notebook-day] .btn-ai:hover:not(:disabled) {
-  background: #1e40af;
+  background: #4a6b2f;
   color: #f8fafc;
-  border-color: #93c5fd;
+  border-color: #b5cc84;
   box-shadow: none;
 }
 html[data-notebook-day] .btn-secondary {
   color: var(--color-text-strong);
 }
-/* .btn-ghost sat outside this set: it keeps --color-primary, a sky blue tuned
-   for links, which reads 4.30:1 as label text on the charcoal card. Same blue,
-   lifted to AA. */
+/* .btn-ghost keeps --color-primary (light sage, AA on the charcoal card). */
 html[data-notebook-day] .btn-ghost {
-  color: #6dacfa;
+  color: var(--color-primary);
 }
 html[data-notebook-day] .btn-ghost:hover:not(:disabled) {
   background: var(--color-primary-subtle);
-  color: #93c5fd;
+  color: var(--color-primary-hover);
 }
 
 /* ── Button motion ──
@@ -1256,8 +1264,8 @@ html[data-notebook-day] .menu-pop-item {
   color: #374151;
 }
 html[data-notebook-day] .menu-pop-item:hover {
-  background: #eff6ff;
-  color: #1e3a8a;
+  background: #eef1e3;
+  color: #26381a;
 }
 html[data-notebook-day] .menu-pop-item.is-danger {
   color: #dc2626;
@@ -1415,8 +1423,7 @@ html[data-notebook-day] .menu-pop-item.is-danger:hover {
   min-height: 0;
   margin: 2px 0;
   padding: 1px 5px;
-  border: none;
-  border-left: 3px solid var(--phase-color);
+  border: 1px solid color-mix(in srgb, var(--phase-color) 45%, transparent);
   border-radius: 4px;
   background: color-mix(in srgb, var(--phase-color) 16%, var(--color-surface));
   color: var(--color-text-strong);
@@ -1632,7 +1639,7 @@ html[data-notebook-day] .menu-pop-item.is-danger:hover {
 }
 .prep-split:hover {
   border-color: var(--color-secondary-border);
-  box-shadow: 0 2px 8px rgba(29, 78, 216, 0.10);
+  box-shadow: 0 2px 8px rgba(56, 82, 36, 0.10);
   transform: translateY(-1px);
 }
 .prep-split:active {
@@ -2037,7 +2044,6 @@ html[data-notebook-day] .ai-logger-modal .ai-logger__card { background: transpar
 .ai-logger__row {
   overflow: hidden;
   border: 1px solid;
-  border-left-width: 3px;
   border-radius: var(--radius-md);
 }
 .ai-logger__row-summary {
@@ -3249,7 +3255,7 @@ html[data-notebook-day] .report-problem__trigger { color: inherit; opacity: 0.75
 }
 .dashboard-canvas--edit .react-grid-item[data-scale-floor="1"] > .dashboard-card {
   box-shadow:
-    0 8px 28px rgba(37, 99, 235, 0.12),
+    0 8px 28px rgba(56, 82, 36, 0.12),
     inset 0 0 0 1px color-mix(in srgb, var(--color-caution) 35%, transparent);
 }
 
@@ -3507,7 +3513,7 @@ html[data-notebook-day] .report-problem__trigger { color: inherit; opacity: 0.75
   border: 2px solid var(--color-primary);
   background: #fff;
   border-radius: 2px;
-  box-shadow: 0 1px 4px rgba(37, 99, 235, 0.25);
+  box-shadow: 0 1px 4px rgba(56, 82, 36, 0.25);
   pointer-events: none;
 }
 .dashboard-canvas--edit .react-grid-item > .react-resizable-handle {
@@ -4055,9 +4061,9 @@ html[data-notebook-day] .dashboard-card--edit {
   font-weight: 700;
   letter-spacing: 0.04em;
   vertical-align: middle;
-  color: #1e3a5f;
-  background: #e8eef7;
-  border: 1px solid #c5d4e8;
+  color: var(--color-primary-ink);
+  background: var(--color-primary-subtle);
+  border: 1px solid var(--color-primary-border);
 }
 
 .mcp-writes-pill {
@@ -4151,9 +4157,9 @@ html[data-notebook-day] .mcp-writes-pill {
 }
 
 html[data-notebook-day] .mcp-source-badge {
-  color: #dbeafe;
-  background: rgba(147, 197, 253, 0.15);
-  border-color: rgba(147, 197, 253, 0.35);
+  color: #e6edd3;
+  background: rgba(181, 204, 132, 0.15);
+  border-color: rgba(181, 204, 132, 0.35);
 }
 
 /* Macro summary: one compact row that never wraps to a second (orphan) line */

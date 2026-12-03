@@ -368,7 +368,7 @@ export default function AdherenceCalendarMonth({ macroUnits, bare = false, showN
                 borderRadius: 10,
                 border: isSelected ? '2px solid var(--color-primary)' : `1px solid ${m.border}`,
                 background: isSelected ? 'var(--color-primary-subtle)' : (hasTarget ? m.bg : 'transparent'),
-                boxShadow: isSelected ? '0 0 0 2px rgba(29, 78, 216, 0.22)' : 'none',
+                boxShadow: isSelected ? '0 0 0 2px rgba(56, 82, 36, 0.22)' : 'none',
                 minHeight: dayMinHeight,
                 position: 'relative',
                 cursor: 'pointer',
