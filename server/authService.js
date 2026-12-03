@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { ensureMcpKeysTable } = require('./mcpKeys');
+const { ensureAiLoggerUsageTable } = require('./aiLoggerAllowance');
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -99,6 +100,7 @@ function ensureAuthTables(db) {
   }
   // Per-user MCP connector keys (see mcpKeys.js).
   ensureMcpKeysTable(db);
+  ensureAiLoggerUsageTable(db);
 }
 
 /** One-shot: create owner user and reassign legacy user_id=0 rows to them. */

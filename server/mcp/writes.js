@@ -3150,7 +3150,12 @@ function revertMcpWrite(db, userId, args = {}) {
   }
 }
 
-function listRecentMcpWrites(db, userId, daysRaw = 7) {
+/**
+ * Recent MCP-sourced rows plus the audit trail. `includeDetails: false` leaves the
+ * audits' before/after snapshots out (they are most of the payload; a month of
+ * writes ran to hundreds of KB) — revert_mcp_write needs only audit_id.
+ */
+function listRecentMcpWrites(db, userId, daysRaw = 7, { includeDetails = true } = {}) {
   const days = Math.min(90, Math.max(1, Number(daysRaw) || 7));
   const since = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
   const sinceTs = new Date(Date.now() - days * 86400000).toISOString();
@@ -3186,17 +3191,22 @@ function listRecentMcpWrites(db, userId, daysRaw = 7) {
         ORDER BY created_at DESC LIMIT 100`
     )
     .all(userId, sinceTs)
-    .map(a => ({
-      audit_id: a.audit_id,
-      op: a.op || a.kind,
-      operation_id: a.operation_id || null,
-      created_at: a.created_at,
-      reverted_at: a.reverted_at || null,
-      before: parseJson(a.before_json, null),
-      after: parseJson(a.after_json, parseJson(a.preview_json, null)),
-      result_row_ids: parseJson(a.result_row_ids_json, {}),
-      warnings: parseJson(a.warnings_json, []),
-    }));
+    .map(a => {
+      const row = {
+        audit_id: a.audit_id,
+        op: a.op || a.kind,
+        operation_id: a.operation_id || null,
+        created_at: a.created_at,
+        reverted_at: a.reverted_at || null,
+      };
+      if (includeDetails) {
+        row.before = parseJson(a.before_json, null);
+        row.after = parseJson(a.after_json, parseJson(a.preview_json, null));
+      }
+      row.result_row_ids = parseJson(a.result_row_ids_json, {});
+      row.warnings = parseJson(a.warnings_json, []);
+      return row;
+    });
 
   const diet_phases = db
     .prepare(

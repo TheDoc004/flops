@@ -88,11 +88,43 @@ function wrapWrite(result) {
   return reads.textResult(result);
 }
 
+/**
+ * Sent to every MCP client at initialize. Any AI a user connects (not only the
+ * owner's Claude, which learned these from its own memory) gets the logging
+ * rules here. Keep it short: clients put it in the model's context every chat.
+ */
+const SERVER_INSTRUCTIONS = [
+  'flops is the user\'s food and training notebook. You read it and write to it for them.',
+  '',
+  'Logging meals:',
+  '- Search before you create: call search_ingredients (pass queries for several foods at once) and '
+    + 'search_recipes, and log with the IDs you find. Only add_food_item when nothing fits; a near-duplicate '
+    + 'name is refused unless allow_duplicate is true.',
+  '- Raw vs cooked matters. Use the weight_basis the user gave; if they did not say and it changes the '
+    + 'numbers (meat, rice, pasta, oats), ask once. A library food\'s stored weight_basis must match or the '
+    + 'write is refused; flops never converts raw to cooked.',
+  '- Use the user\'s own label numbers over your estimates. When you create a food from a label or '
+    + 'trusted data, send micros_per_100g if you know them, and say which numbers are estimates.',
+  '- Unit-tracked foods (eggs, slices) log by quantity + unit; see unit_name and log_by in search results.',
+  '- Archived foods are left out of search but still work in recipes and past meals. If the user names a '
+    + 'food you cannot find, search with include_archived: true and offer unarchive_food_item.',
+  '- Several related writes (new food, then a meal that uses it) go in one write_batch.',
+  '- Dates: tools default to today in the server\'s time zone (US Pacific). When the user is elsewhere '
+    + 'or names a day, pass the date (YYYY-MM-DD) yourself.',
+  '',
+  'Every write commits immediately, is marked as written by an AI in the app, and can be undone with '
+    + 'revert_mcp_write (audit_id from the write\'s response or list_recent_mcp_writes). Tell the user '
+    + 'what you logged, with the totals the response returns, and pass on any warnings.',
+].join('\n');
+
 function createFlopsMcpServer(db, userId) {
-  const server = new McpServer({
-    name: 'flops',
-    version: '1.0.0',
-  });
+  const server = new McpServer(
+    {
+      name: 'flops',
+      version: '1.0.0',
+    },
+    { instructions: SERVER_INSTRUCTIONS }
+  );
 
   // Track registrations so get_server_info.tool_count matches tools/list without
   // depending on SDK private fields.
@@ -1126,13 +1158,20 @@ function createFlopsMcpServer(db, userId) {
     {
       title: 'List recent MCP writes',
       description:
-        `${READ_ONLY} Meals, foods, and audit rows (with audit_id for revert_mcp_write) from MCP in the last N days.`,
+        `${READ_ONLY} Meals, foods, and audit rows (with audit_id for revert_mcp_write) from MCP in the last N days. `
+        + 'Audit rows leave out the before/after snapshots unless include_details is true '
+        + '(only needed to see exactly what a write changed; revert needs just audit_id).',
       inputSchema: {
         days: z.number().int().min(1).max(90).optional(),
+        include_details: z
+          .boolean()
+          .optional()
+          .describe('Include each audit row\'s before/after snapshot (large). Default false.'),
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async ({ days }) => wrapWrite(writes.listRecentMcpWrites(db, userId, days))
+    async ({ days, include_details }) =>
+      wrapWrite(writes.listRecentMcpWrites(db, userId, days, { includeDetails: include_details === true }))
   );
 
   return server;

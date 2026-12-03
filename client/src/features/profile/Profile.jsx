@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { fetchMyDataExport, fetchProfile, saveProfile } from '@shared/api/profile';
 import { getInviteCode, linkCoach, myCoaches, revokeCoach } from '@shared/api/coach';
 import { useAuth } from '@shared/context/AuthContext';
@@ -357,6 +358,15 @@ export default function Profile() {
           </button>
         </div>
         {exportError && <p className="error" style={{ marginTop: 8 }}>{exportError}</p>}
+        <div className="data-export-row">
+          <div className="data-export-row__copy">
+            <div className="data-export-row__title">Connect your AI</div>
+            <div className="data-export-row__sub">
+              Let your own Claude log meals and read your notebook.
+            </div>
+          </div>
+          <Link to="/plan/connect" className="btn-secondary">Set up</Link>
+        </div>
         <DeleteAccount
           email={user?.email}
           onDownload={() => { void handleDownloadData(); }}

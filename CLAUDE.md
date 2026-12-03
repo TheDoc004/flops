@@ -159,10 +159,11 @@ and `@` → `src`); within a feature use relative paths. Import a cross-cutting 
 | `/training/schedule` | GymSchedule | Weekly template assignments |
 | `/training/workouts` | GymWorkouts | Template builder, exercise library |
 | `/training/progress` | GymProgress | Charts, 1RM, filters |
-| `/plan` | Plan shell | Sub-nav for Goals / Report / Profile |
+| `/plan` | Plan shell | Sub-nav for Goals / Report / Profile / Connect AI |
 | `/plan/goals` | Goals | Weekly macro targets with min/max ranges |
 | `/plan/report` | Report | PDF export of intake for a date range |
 | `/plan/profile` | Profile | Physical stats, unit prefs, dashboard toggles |
+| `/plan/connect` | Connect your AI | Make/revoke MCP connector keys, per-app setup steps, starter prompts (`/connect` redirects here). Linked from Profile and the AI logger |
 
 **Navigation shape.** Every top-level nav item is a **direct link** — there are no dropdowns
 (desktop `Navbar`) and no bottom sheets (mobile `BottomNav`); both were removed once their groups
@@ -237,9 +238,12 @@ Kinds are mirrored in `client/src/features/adherence/phaseMeta.js`.
 ### MCP connector keys
 - `/mcp` accepts a per-user connector key (`flops_mcp_…`, `server/mcpKeys.js`, table `mcp_keys`) or the owner's legacy `MCP_API_TOKEN`; never an app session token. `server/mcp/auth.js` maps the key to its user; every tool is scoped to that user. `GET/POST /api/me/mcp-keys`, `DELETE /api/me/mcp-keys/:id` manage keys (full key returned once, SHA-256 stored, max 10 active). `/mcp` is rate limited per user (`MCP_RATE_LIMIT_PER_MIN`, default 120). See `docs/mcp-connector.md`.
 
+### AI logger free allowance
+- The in-app AI logger (`POST /api/ai/macro-estimate`) gets `AI_LOGGER_FREE_PER_MONTH` (default 25) estimates per account per month (`server/aiLoggerAllowance.js`, table `ai_logger_usage`); fixes count. Over it: 429 `code: 'AI_LOGGER_ALLOWANCE'`, and the app points to Connect your AI. `AI_LOGGER_ALLOWANCE=off` disables it; `AI_LOGGER_UNLIMITED_USER_IDS` lifts it per account. `GET /api/me/ai-logger` reports it. Server voice transcription is off unless `AI_SERVER_VOICE=on`.
+
 ### Data export
-- `GET /api/me/export` — the signed-in user's own rows as one JSON download (`flops-export-YYYY-MM-DD.json`): account, nutrition (`server/nutritionExport.js`), training (`server/gymExport.js`), coach links and suggestions (ids + scopes only, both directions), `mcp_write_audit` rows, problem reports and MCP connector keys (name, prefix, dates; never the secret or its hash). Soft-deleted rows are left out. "Download my data" on Plan → Profile. Isolation is proven in `privacyIsolation.test.js`.
-- `POST /api/me/delete-request` → `DELETE /api/me` `{code}` — account delete behind a fresh one-time code. Soft delete only: `users.deleted_at` + the same modules' `softDelete*` flags, coach links revoked, sessions removed, MCP connector keys revoked, an `account_deletions` audit row. **Export and delete must cover the same tables** — add a new user table to both. A deleted user must never authenticate (`userFromToken`, sign-in, `/mcp`) or show up to another user.
+- `GET /api/me/export` — the signed-in user's own rows as one JSON download (`flops-export-YYYY-MM-DD.json`): account, nutrition (`server/nutritionExport.js`), training (`server/gymExport.js`), coach links and suggestions (ids + scopes only, both directions), `mcp_write_audit` rows, problem reports, MCP connector keys (name, prefix, dates; never the secret or its hash) and AI logger usage counts by month. Soft-deleted rows are left out. "Download my data" on Plan → Profile. Isolation is proven in `privacyIsolation.test.js`.
+- `POST /api/me/delete-request` → `DELETE /api/me` `{code}` — account delete behind a fresh one-time code. Soft delete only: `users.deleted_at` + the same modules' `softDelete*` flags, coach links revoked, sessions removed, MCP connector keys revoked, AI logger usage counters removed, an `account_deletions` audit row. **Export and delete must cover the same tables** — add a new user table to both. A deleted user must never authenticate (`userFromToken`, sign-in, `/mcp`) or show up to another user.
 
 ### Barcode
 - `GET /api/barcode/:code` — proxies Open Food Facts (free, no API key) and normalizes the product into ingredient-form fields. Returns `basis` (`serving` | `serving_derived` | `100g` | `none`) so the UI can say where the numbers came from, plus `existing_ingredient` when that barcode is already saved. 404 = not on record, 502 = database unreachable.

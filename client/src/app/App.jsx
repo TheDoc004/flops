@@ -10,6 +10,7 @@ import History from '@features/history';
 import Goals from '@features/goals';
 import Report from '@features/report';
 import Profile from '@features/profile';
+import ConnectAi from '@features/connect-ai';
 import MealBuilder from '@features/meal-builder';
 import PlanLayout from './layouts/PlanLayout';
 import TrainingLayout from './layouts/TrainingLayout';
@@ -51,11 +52,13 @@ function AppShell() {
             <Route path="goals" element={<Goals />} />
             <Route path="report" element={<Report />} />
             <Route path="profile" element={<Profile />} />
+            <Route path="connect" element={<ConnectAi />} />
           </Route>
 
           <Route path="/goals" element={<Navigate to="/plan/goals" replace />} />
           <Route path="/report" element={<Navigate to="/plan/report" replace />} />
           <Route path="/profile" element={<Navigate to="/plan/profile" replace />} />
+          <Route path="/connect" element={<Navigate to="/plan/connect" replace />} />
         </Routes>
         <ReportProblem />
       </main>

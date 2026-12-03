@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { estimateMacros } from '@shared/api/ai';
+import { Link, useNavigate } from 'react-router-dom';
+import { estimateMacros, fetchAiLoggerStatus } from '@shared/api/ai';
 import { createCustomLog, createLogEntry } from '@shared/api/log';
 import { createRecipe, fetchRecipes, updateRecipe } from '@shared/api/recipes';
 import { addIngredientToRecipe } from './recipePersist';
@@ -15,6 +15,7 @@ import RecipeFixUpList from './RecipeFixUpList';
 import ConversationThread from './ConversationThread';
 import FollowUpComposer from './FollowUpComposer';
 import VoiceInput from './VoiceInput';
+import AllowanceNote, { isOutOfEstimates } from './AllowanceNote';
 import { reconcileMealPrep } from './mealPrep';
 import {
   enrichEstimate, strongMatchCount, basisFromLibrary, deriveBasis,
@@ -131,6 +132,23 @@ export default function AiMacroLogger({ inModal = false, onClose, onLogged, init
   // Which day "Log once" writes to — defaults to today, editable for backfill.
   const [logDate, setLogDate] = useState(initialDate || getLocalDateISO());
   const descRef = useRef(null);
+  // This month's free AI estimates, and whether the server mic is on (off by
+  // default: the phone keyboard's dictation does the same for free).
+  const [allowance, setAllowance] = useState(null);
+  const [serverVoice, setServerVoice] = useState(false);
+  const outOfEstimates = isOutOfEstimates(allowance);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchAiLoggerStatus()
+      .then(s => {
+        if (cancelled) return;
+        setAllowance(s?.allowance || null);
+        setServerVoice(!!s?.server_voice);
+      })
+      .catch(() => { /* best-effort: no note, no mic */ });
+    return () => { cancelled = true; };
+  }, []);
 
   // Put the cursor in the description box on open so you can type right away
   // (voice input stays one tap away). Deferred a frame so it wins over the
@@ -233,6 +251,7 @@ export default function AiMacroLogger({ inModal = false, onClose, onLogged, init
         // model can name a match and keep the unit they actually said.
         savedIngredients: libraryForPrompt(libraryRef.current),
       });
+      if (raw?.allowance) setAllowance(raw.allowance);
       const normalized = normalizeEstimate(raw);
       if (!normalized) throw new Error('The estimate came back in an unexpected format. Please try again.');
       // Prefer saved-library data for any ingredients we recognize by name.
@@ -291,7 +310,13 @@ export default function AiMacroLogger({ inModal = false, onClose, onLogged, init
       setPrep(reconcileMealPrep(desc, raw?.mealPrep));
       growThread();
     } catch (e) {
-      setError(e.message);
+      if (e.code === 'AI_LOGGER_ALLOWANCE' && e.allowance) {
+        // The note under the box says what to do next.
+        setAllowance(e.allowance);
+        setError('');
+      } else {
+        setError(e.message);
+      }
     } finally {
       setLoading(false);
     }
@@ -707,8 +732,22 @@ export default function AiMacroLogger({ inModal = false, onClose, onLogged, init
         <Reveal>
           <h1 className="page-title ai-logger__title">AI Estimate</h1>
           <p className="page-subtitle ai-logger__subtitle">
-            Speak or type what you ate in plain language. We’ll jot it down — including matching a saved recipe if you name one.
+            Type what you ate in plain language, or use your keyboard’s mic. We’ll jot it down — including matching a saved recipe if you name one.
           </p>
+        </Reveal>
+      )}
+
+      {!inModal && (
+        <Reveal delay={30} className="card" style={{ marginBottom: 16 }}>
+          <div className="data-export-row" style={{ marginTop: 0, paddingTop: 0, borderTop: 0 }}>
+            <div className="data-export-row__copy">
+              <div className="data-export-row__title">Rather use your own AI?</div>
+              <div className="data-export-row__sub">
+                Connect Claude and log meals by chatting with it. It writes straight into your notebook.
+              </div>
+            </div>
+            <Link to="/plan/connect" className="btn-secondary">Connect your AI</Link>
+          </div>
         </Reveal>
       )}
 
@@ -742,17 +781,19 @@ export default function AiMacroLogger({ inModal = false, onClose, onLogged, init
             </div>
           )}
         </div>
-        <div className="ai-logger__actions ai-logger__actions--split">
-          <VoiceInput
-            onTranscript={text =>
-              setDescription(d => (d.trim() ? `${d.trimEnd()}\n${text}` : text))
-            }
-          />
+        <div className={serverVoice ? 'ai-logger__actions ai-logger__actions--split' : 'ai-logger__actions'}>
+          {serverVoice && (
+            <VoiceInput
+              onTranscript={text =>
+                setDescription(d => (d.trim() ? `${d.trimEnd()}\n${text}` : text))
+              }
+            />
+          )}
           <button
             type="button"
             className={loading ? 'btn-primary btn-loading' : 'btn-primary'}
             onClick={() => runEstimate('')}
-            disabled={loading || !description.trim()}
+            disabled={loading || !description.trim() || outOfEstimates}
           >
             {loading
               ? (<><span className="btn-spinner" aria-hidden="true" />Estimating…</>)
@@ -760,6 +801,7 @@ export default function AiMacroLogger({ inModal = false, onClose, onLogged, init
           </button>
         </div>
         {error && <p className="error ai-logger__error">{error}</p>}
+        <AllowanceNote allowance={allowance} />
       </Reveal>
       )}
 
@@ -784,6 +826,7 @@ export default function AiMacroLogger({ inModal = false, onClose, onLogged, init
             <button type="button" className="btn-secondary" onClick={clearAll}>Cancel</button>
           </div>
           {error && <p className="error ai-logger__error">{error}</p>}
+          {outOfEstimates && <AllowanceNote allowance={allowance} />}
         </div>
       )}
 
@@ -955,6 +998,7 @@ export default function AiMacroLogger({ inModal = false, onClose, onLogged, init
             <button type="button" className="btn-secondary" onClick={clearAll} disabled={busy !== ''}>Cancel</button>
           </div>
           {error && <p className="error ai-logger__error">{error}</p>}
+          {outOfEstimates && <AllowanceNote allowance={allowance} />}
         </div>
       )}
 
@@ -1321,6 +1365,7 @@ export default function AiMacroLogger({ inModal = false, onClose, onLogged, init
           </div>
 
           {error && <p className="error ai-logger__error">{error}</p>}
+          {outOfEstimates && <AllowanceNote allowance={allowance} />}
         </div>
       )}
     </div>

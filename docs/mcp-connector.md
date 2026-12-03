@@ -65,6 +65,11 @@ Optional hardening later: restrict `/mcp` to Anthropic egress `160.79.104.0/21` 
 
 ---
 
+**Server instructions:** `initialize` returns `instructions` (`SERVER_INSTRUCTIONS` in
+`server/mcp/createMcpServer.js`): the logging rules any connected AI should follow (search the library
+before creating, raw vs cooked, label numbers over estimates, `write_batch`, dates, undo). Keep it
+short; clients load it into every chat.
+
 ## 3. Read tools
 
 | Tool | Use |
@@ -84,7 +89,7 @@ Optional hardening later: restrict `/mcp` to Anthropic egress `160.79.104.0/21` 
 | `search_ingredients` | Ingredient library by name/brand — use these IDs in `log_meal`. `per_100g` is null when `grams_per_serving` is missing or &lt; 3g (placeholders are never derived). Unit-tracked foods also return `unit_name`, `serving_quantity`, `grams_per_unit` and a `log_by` hint; their `grams_per_serving` is derived from `grams_per_unit` (their only gram weight). Archived foods are left out unless `include_archived: true` (they then carry `is_archived: true`). |
 | `get_gym_today` | Schedule + session/sets for a date |
 | `get_gym_progress` | Working-set history for an exercise (id or name) |
-| `list_recent_mcp_writes` | Meals/foods/audit (with `audit_id`) written via MCP |
+| `list_recent_mcp_writes` | Meals/foods/audit (with `audit_id`) written via MCP. Audit rows omit before/after snapshots unless `include_details: true` (the app's `/api/mcp-writes/recent` still gets them). |
 
 Example prompts:
 
