@@ -178,6 +178,8 @@ describe('connection settings', () => {
   it('leaves foreign key enforcement at the driver default', () => {
     const db = createDb(':memory:');
     const plain = new Database(':memory:');
+    // better-sqlite3 builds SQLite with SQLITE_DEFAULT_FOREIGN_KEYS=1, so this is ON already.
+    expect(plain.pragma('foreign_keys', { simple: true })).toBe(1);
     expect(db.pragma('foreign_keys', { simple: true })).toBe(plain.pragma('foreign_keys', { simple: true }));
     plain.close();
   });
