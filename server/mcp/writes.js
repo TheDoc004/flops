@@ -43,6 +43,7 @@ const OPS = {
   delete_meal_entry: 'delete_meal_entry',
   update_supplement: 'update_supplement',
   create_meal_prep: 'create_meal_prep',
+  create_recipe: 'create_recipe',
   update_recipe: 'update_recipe',
   log_body_weight: 'log_body_weight',
   set_maintenance_calories: 'set_maintenance_calories',
@@ -79,6 +80,7 @@ const WRITE_ALLOWED_KEYS = {
     'calories', 'protein_g', 'carbs_g', 'fat_g', 'micros', 'taken', 'taken_date', 'operation_id',
   ]),
   [OPS.update_recipe]: new Set(['op', 'recipe_id', 'name', 'lines', 'operation_id']),
+  [OPS.create_recipe]: new Set(['op', 'name', 'lines', 'operation_id']),
   [OPS.create_meal_prep]: new Set([
     'op', 'name', 'servings', 'weight_basis', 'items', 'operation_id',
   ]),
@@ -1631,7 +1633,64 @@ function deleteMealEntry(db, userId, args = {}, { skipAudit = false } = {}) {
 }
 
 const MEAL_PREP_SOURCE = 'mcp_meal_prep';
+const MCP_RECIPE_SOURCE = 'mcp_recipe';
 const MAX_MEAL_PREP_SERVINGS = 50;
+const RECIPE_LINE_KEYS = new Set(['label_ingredient_id', 'quantity_g', 'quantity', 'unit']);
+
+/**
+ * Per-serving recipe lines -> library receipt + the recipes.ingredients rows
+ * the app stores. Shared by update_recipe and create_recipe so both measure
+ * lines the same way logging does (macros come from the library, never typed).
+ * lines: [{label_ingredient_id, quantity_g | quantity (+unit)}]
+ */
+function resolveRecipeLines(db, userId, lines) {
+  const getIng = db.prepare('SELECT * FROM label_ingredients WHERE id = ? AND user_id = ?');
+  const raw = [];
+  for (const [i, l] of lines.entries()) {
+    if (!l || typeof l !== 'object' || Array.isArray(l)) return { error: `lines[${i}] must be an object` };
+    const unknown = Object.keys(l).filter(k => !RECIPE_LINE_KEYS.has(k));
+    if (unknown.length) {
+      return {
+        error: `lines[${i}]: unknown parameter(s): ${unknown.join(', ')}. Allowed: ${[...RECIPE_LINE_KEYS].join(', ')}`,
+        code: 'UNKNOWN_PARAM',
+        unknown,
+      };
+    }
+    const lid = Number(l.label_ingredient_id);
+    const ing = Number.isInteger(lid) && lid > 0 ? getIng.get(lid, userId) : null;
+    if (!ing) return { error: `lines[${i}]: label_ingredient_id ${l.label_ingredient_id} not found` };
+    const hasGrams = l.quantity_g != null;
+    if (hasGrams === (l.quantity != null)) return { error: `lines[${i}]: give quantity_g, or quantity (+ unit)` };
+    const amount = Number(hasGrams ? l.quantity_g : l.quantity);
+    if (!Number.isFinite(amount) || amount <= 0) return { error: `lines[${i}]: amount must be a positive number` };
+    const unit = hasGrams ? 'g' : (l.unit != null && l.unit !== '' ? String(l.unit) : displayUnitForIngredient(ing));
+    raw.push({ name: ing.name, amount, unit, label_ingredient_id: lid });
+  }
+  let receipt;
+  try {
+    receipt = resolveReceiptForLog(db, raw, userId);
+  } catch (e) {
+    return {
+      error: `${e.ingredientName ? `"${e.ingredientName}" ` : ''}can't be measured that way [${e.code || e.message}]`,
+      code: 'UNIT_NOT_CONVERTIBLE',
+    };
+  }
+  const ingredients = receipt.rows.map(r => ({
+    kind: 'ingredient',
+    name: r.name,
+    amount: String(r.amount),
+    unit: r.unit,
+    label_ingredient_id: r.label_ingredient_id,
+  }));
+  return { receipt, ingredients };
+}
+
+function receiptLinesOut(receipt) {
+  return receipt.rows.map(r => ({
+    label_ingredient_id: r.label_ingredient_id, name: r.name, amount: r.amount, unit: r.unit,
+    calories: r.calories, protein_g: r.protein_g, carbs_g: r.carbs_g, fat_g: r.fat_g,
+  }));
+}
 
 /**
  * Replace a saved recipe's lines (and optionally its name). Each line is a
@@ -1658,35 +1717,9 @@ function updateRecipe(db, userId, args = {}, { skipAudit = false } = {}) {
     const lines = Array.isArray(args.lines) ? args.lines : null;
     if (!lines || !lines.length) return { error: 'lines must be a non-empty array' };
 
-    const getIng = db.prepare('SELECT * FROM label_ingredients WHERE id = ? AND user_id = ?');
-    const raw = [];
-    for (const [i, l] of lines.entries()) {
-      const lid = Number(l?.label_ingredient_id);
-      const ing = Number.isInteger(lid) && lid > 0 ? getIng.get(lid, userId) : null;
-      if (!ing) return { error: `lines[${i}]: label_ingredient_id ${l?.label_ingredient_id} not found` };
-      const hasGrams = l.quantity_g != null;
-      if (hasGrams === (l.quantity != null)) return { error: `lines[${i}]: give quantity_g, or quantity (+ unit)` };
-      const amount = Number(hasGrams ? l.quantity_g : l.quantity);
-      if (!Number.isFinite(amount) || amount <= 0) return { error: `lines[${i}]: amount must be a positive number` };
-      const unit = hasGrams ? 'g' : (l.unit != null && l.unit !== '' ? String(l.unit) : displayUnitForIngredient(ing));
-      raw.push({ name: ing.name, amount, unit, label_ingredient_id: lid });
-    }
-    let receipt;
-    try {
-      receipt = resolveReceiptForLog(db, raw, userId);
-    } catch (e) {
-      return {
-        error: `${e.ingredientName ? `"${e.ingredientName}" ` : ''}can't be measured that way [${e.code || e.message}]`,
-        code: 'UNIT_NOT_CONVERTIBLE',
-      };
-    }
-    const ingredients = receipt.rows.map(r => ({
-      kind: 'ingredient',
-      name: r.name,
-      amount: String(r.amount),
-      unit: r.unit,
-      label_ingredient_id: r.label_ingredient_id,
-    }));
+    const resolvedLines = resolveRecipeLines(db, userId, lines);
+    if (resolvedLines.error) return resolvedLines;
+    const { receipt, ingredients } = resolvedLines;
     // Meal Builder "line" entries read their amounts from meta.lines; the new
     // lines are self-contained, so drop that index rather than leave it stale.
     const meta = parseJson(row.meal_builder_meta, null);
@@ -1722,10 +1755,7 @@ function updateRecipe(db, userId, args = {}, { skipAudit = false } = {}) {
         per_serving: {
           calories: after.calories, protein_g: after.protein_g, carbs_g: after.carbs_g, fat_g: after.fat_g, fiber_g: after.fiber_g,
         },
-        lines: receipt.rows.map(r => ({
-          label_ingredient_id: r.label_ingredient_id, name: r.name, amount: r.amount, unit: r.unit,
-          calories: r.calories, protein_g: r.protein_g, carbs_g: r.carbs_g, fat_g: r.fat_g,
-        })),
+        lines: receiptLinesOut(receipt),
         before,
         after,
         result_row_ids,
@@ -1887,6 +1917,96 @@ function createMealPrep(db, userId, args = {}, { skipAudit = false, refMap = nul
       if (!skipAudit) {
         response.audit_id = recordAudit(db, userId, {
           op: OPS.create_meal_prep, operationId, before: null, after: recipe,
+          result_row_ids, warnings: deduped, response,
+        });
+      }
+      return response;
+    };
+    return skipAudit ? doWrite() : db.transaction(doWrite)();
+  });
+}
+
+/**
+ * Create a new permanent saved recipe from per-serving library lines — the
+ * same row the app's Meal Builder "Save recipe" writes (recipe_kind
+ * 'permanent', serving_size '1 meal', per-serving macros + ingredient lines),
+ * with macros recomputed from the library rather than typed in. Flagged
+ * meal_builder_meta.source = 'mcp_recipe'. Touches no other recipe or log.
+ * Revert soft-deletes the recipe (logs that used it keep their own copies).
+ */
+function createRecipe(db, userId, args = {}, { skipAudit = false } = {}) {
+  const badKeys = rejectUnknownArgs(args, OPS.create_recipe);
+  if (badKeys) return badKeys;
+  const operationId = args.operation_id ? String(args.operation_id).trim() : null;
+  return withIdempotency(db, userId, operationId, () => {
+    const name = args.name != null ? String(args.name).trim() : '';
+    if (!name) return { error: 'name is required' };
+    const lines = Array.isArray(args.lines) ? args.lines : null;
+    if (!lines || !lines.length) return { error: 'lines must be a non-empty array' };
+
+    const resolvedLines = resolveRecipeLines(db, userId, lines);
+    if (resolvedLines.error) return resolvedLines;
+    const { receipt, ingredients } = resolvedLines;
+    const ps = receipt.perServing;
+    const perServing = {
+      calories: round(ps.calories, 1),
+      protein_g: round(ps.protein_g, 2),
+      carbs_g: round(ps.carbs_g, 2),
+      fat_g: round(ps.fat_g, 2),
+      fiber_g: ps.fiber_g == null ? null : round(ps.fiber_g, 2),
+    };
+
+    const warnings = [];
+    const sameName = db
+      .prepare(
+        `SELECT id FROM recipes
+          WHERE user_id = ? AND lower(name) = lower(?) AND COALESCE(is_deleted, 0) = 0
+            AND COALESCE(is_quick_food, 0) = 0`
+      )
+      .all(userId, name);
+    if (sameName.length) {
+      warnings.push(`A recipe named "${name}" already exists (id ${sameName.map(r => r.id).join(', ')}).`);
+    }
+    warnings.push(...warningsForMealTotals(
+      perServing,
+      receipt.rows.map(r => ({ name: r.name, quantity_g: r.unit === 'g' ? Number(r.amount) : null }))
+    ));
+    warnings.push(...droppedMicrosWarnings(db, userId, ingredients));
+
+    const doWrite = () => {
+      const meta = { source: MCP_RECIPE_SOURCE };
+      const ins = db
+        .prepare(
+          `INSERT INTO recipes (
+             user_id, name, serving_size, calories, protein_g, carbs_g, fat_g, fiber_g, ingredients,
+             recipe_kind, remaining_uses, max_uses, is_archived, meal_builder_meta, created_at
+           ) VALUES (?, ?, '1 meal', ?, ?, ?, ?, ?, ?, 'permanent', NULL, NULL, 0, ?, ?)`
+        )
+        .run(
+          userId, name,
+          perServing.calories, perServing.protein_g, perServing.carbs_g, perServing.fat_g, perServing.fiber_g,
+          JSON.stringify(ingredients), JSON.stringify(meta), nowIso()
+        );
+      const recipeId = Number(ins.lastInsertRowid);
+      const recipe = fetchRecipeById(db, userId, recipeId);
+      const result_row_ids = { recipe_ids: [recipeId] };
+      const deduped = [...new Set(warnings)];
+      const response = {
+        op: OPS.create_recipe,
+        recipe_id: recipeId,
+        name,
+        recipe_kind: 'permanent',
+        serving_size: '1 meal',
+        per_serving: perServing,
+        lines: receiptLinesOut(receipt),
+        result_row_ids,
+        warnings: deduped,
+        source: 'mcp',
+        message: `Recipe saved. Log it with log_meal items=[{recipe_id: ${recipeId}, servings: 1}].`,
+      };
+      if (!skipAudit) {
+        response.audit_id = recordAudit(db, userId, {
+          op: OPS.create_recipe, operationId, before: null, after: recipe,
           result_row_ids, warnings: deduped, response,
         });
       }
@@ -2632,6 +2752,8 @@ function writeBatch(db, userId, args = {}) {
             result = updateRecipe(db, userId, step, { skipAudit: true });
           } else if (op === OPS.create_meal_prep) {
             result = createMealPrep(db, userId, step, { skipAudit: true, refMap });
+          } else if (op === OPS.create_recipe) {
+            result = createRecipe(db, userId, step, { skipAudit: true });
           } else if (op === OPS.log_body_weight) {
             result = logBodyWeight(db, userId, step, { skipAudit: true });
           } else if (op === OPS.set_maintenance_calories) {
@@ -2791,6 +2913,13 @@ function revertOneResult(db, userId, result) {
       db.prepare(
         `DELETE FROM label_ingredients WHERE id = ? AND user_id = ? AND created_via = 'mcp'`
       ).run(id, userId);
+    }
+    return;
+  }
+  if (op === OPS.create_recipe) {
+    // Soft-delete only: past logs that used it keep pointing at the row.
+    for (const id of ids.recipe_ids || []) {
+      db.prepare('UPDATE recipes SET is_deleted = 1 WHERE id = ? AND user_id = ?').run(id, userId);
     }
     return;
   }
@@ -3207,6 +3336,7 @@ module.exports = {
   deleteMealEntry,
   updateSupplement,
   createMealPrep,
+  createRecipe,
   updateRecipe,
   logBodyWeight,
   setMaintenanceCalories,

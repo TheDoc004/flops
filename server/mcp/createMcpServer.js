@@ -817,6 +817,42 @@ function createFlopsMcpServer(db, userId) {
   );
 
   registerTool(
+    'create_recipe',
+    {
+      title: 'Create recipe',
+      description:
+        `${WRITE_NOW} Save a NEW permanent recipe (unlimited uses) from ingredient lines for ONE serving — the same `
+        + 'recipe the app\'s Meal Builder "Save recipe" creates. Lines are library foods (search_ingredients ids) at '
+        + 'quantity_g, or quantity + unit for unit-tracked foods; macros are computed from the library at those amounts '
+        + '(never typed in). Does not touch existing recipes or past logs — to change a saved recipe use update_recipe; '
+        + 'for a batch split into N containers use create_meal_prep. Warns (does not block) if the name already exists. '
+        + 'Returns recipe_id, per-serving macros, the resolved lines and audit_id; revert_mcp_write soft-deletes it. '
+        + 'Log it with log_meal items=[{recipe_id, servings}].',
+      inputSchema: z
+        .object({
+          name: z.string().min(1),
+          lines: z
+            .array(
+              z
+                .object({
+                  label_ingredient_id: z.number().int().positive(),
+                  quantity_g: z.number().positive().optional(),
+                  quantity: z.number().positive().optional(),
+                  unit: z.string().optional(),
+                })
+                .strict()
+            )
+            .min(1)
+            .describe('Ingredients for one serving'),
+          operation_id: z.string().optional(),
+        })
+        .strict(),
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    },
+    async (args) => wrapWrite(writes.createRecipe(db, userId, args))
+  );
+
+  registerTool(
     'create_meal_prep',
     {
       title: 'Create meal prep',
@@ -1011,7 +1047,7 @@ function createFlopsMcpServer(db, userId) {
       title: 'Write batch',
       description:
         `${WRITE_NOW} Run multiple write ops in one all-or-nothing transaction. `
-        + 'add_food_item may set ref; later log_meal or create_meal_prep items can use that ref. Ops: add_food_item, log_meal, update_food_item, update_meal_entry, delete_meal_entry, update_supplement, create_meal_prep, update_recipe, log_body_weight, set_maintenance_calories, update_goals, add_diet_phase, update_diet_phase, delete_diet_phase. Any failure rolls back all.',
+        + 'add_food_item may set ref; later log_meal or create_meal_prep items can use that ref. Ops: add_food_item, log_meal, update_food_item, update_meal_entry, delete_meal_entry, update_supplement, create_meal_prep, create_recipe, update_recipe, log_body_weight, set_maintenance_calories, update_goals, add_diet_phase, update_diet_phase, delete_diet_phase. Any failure rolls back all.',
       inputSchema: z
         .object({
           operations: z.array(z.record(z.string(), z.any())).min(1),
