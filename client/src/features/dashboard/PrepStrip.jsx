@@ -225,7 +225,7 @@ export default function PrepStrip({ date, onLogged }) {
             <div
               key={s.id}
               style={{
-                border: '1px solid #bfdbfe',
+                border: '1px solid var(--color-primary-border)',
                 background: s.status === 'snoozed' ? '#fafafa' : 'var(--color-primary-subtle)',
                 borderRadius: 12,
                 padding: 12,

@@ -25,10 +25,21 @@ The palette is intentionally narrow. Add color only when it carries meaning.
 ### Core
 | Token | Value | Use |
 |---|---|---|
-| `--color-primary` | `#1d4ed8` | Primary actions only. One per view. |
-| `--color-primary-hover` | `#1e40af` | Hover/active state |
-| `--color-primary-ink` | `#1e3a8a` | Headings, selected-label ink |
-| `--color-primary-subtle` | `#eff6ff` | Selected rows, active backgrounds, AI Estimate fill |
+Brand colors come from the Flops lightbulb logo (Dec 2026): olive, sun yellow, cream. The page is the cream (`--color-bg`).
+
+| Token | Value | Use |
+|---|---|---|
+| `--color-primary` | `#385224` | Primary actions only. One per view. Olive: 7.5:1 on cream, 8.7:1 white-on. |
+| `--color-primary-hover` | `#26381a` | Hover/active state |
+| `--color-primary-ink` | `#26381a` | Headings, selected-label ink |
+| `--color-primary-subtle` | `#eef1e3` | Selected rows, active backgrounds, AI Estimate fill |
+| `--color-primary-subtle-hover` | `#e2e8d2` | Hover on a subtle fill |
+| `--color-primary-border` | `#cdd6b8` | Hairline around a primary-subtle fill |
+| `--color-brand-sun` | `#f6b828` | The bulb. Accent fills only (glows, step numbers); never text on cream (1.9:1). |
+| `--color-brand-sun-subtle` | `#fdf1cf` | Light sun fill |
+| `--color-brand-leaf` | `#6e8c3a` | Mid olive, borders and illustration |
+
+Status "upcoming" and the AI logger's "provided/common" source badges stay blue on purpose: they are data states, and olive would read as the green "hit" state.
 
 ### Secondary (cool neutrals — not lavender)
 | Token | Value | Use |
@@ -82,15 +93,15 @@ Fiber purple is a **data color only** — never use it (or other lavenders) for 
 
 When the user views a past or future date on **`/`**, `Dashboard.jsx` sets
 `html[data-notebook-day="past"|"future"]`. Token overrides live in
-`client/src/styles/index.css` — charcoal surfaces, light text, sky-blue links
-(`--color-primary: #60a5fa`).
+`client/src/styles/index.css` — charcoal surfaces, light text, light-sage links
+(`--color-primary: #b5cc84`).
 
 **Rules for agents styling this surface:**
 
 1. **Never assume modals inherit the page theme.** Native `<dialog>` defaults to white;
    add/use `html[data-notebook-day] dialog { … }` rules.
 2. **Override action buttons off-today.** `.btn-primary`, `.btn-ai` and `.btn-ghost` all need
-   notebook-day rules — sky blue on charcoal fails contrast. All four variants are covered as of
+   notebook-day rules — light sage on charcoal fails contrast. All four variants are covered as of
    2026-09-04; a new variant needs one too.
 3. **Use tokens in modal JSX**, not hardcoded `#f9fafb` / `#eff6ff`. Utility classes:
    `modal-subpanel`, `modal-highlight-panel`, `modal-loading-overlay`.
@@ -136,12 +147,12 @@ Generous internal spacing is what makes content feel premium, not the design its
 
 **Open Sans** for all UI: labels, nav links, buttons, data, body copy.
 
-**Nunito** for display only — the “Flops” wordmark and page titles (`28px` / `22px` mobile). Never use Nunito on buttons, labels, meal names, or stat numbers.
+**Familjen Grotesk** for display only, the same face as the logo wordmark: the “Flops” wordmark and page titles (`28px` / `22px` mobile). Never use it on buttons, labels, meal names, or stat numbers.
 
 | Role | Size | Weight | Line height | Family |
 |---|---|---|---|---|
-| Wordmark | `28px` desktop / `22px` mobile | `700` | `1` | Nunito |
-| Page title | `28px` | `700` | `1.1` | Nunito |
+| Wordmark | `28px` desktop / `22px` mobile | `700` | `1` | Familjen Grotesk |
+| Page title | `28px` | `700` | `1.1` | Familjen Grotesk |
 | Section heading | `16px` | `600` | `1.3` | Open Sans |
 | Section label | `11px` | `600` | `1` | Open Sans, uppercase |
 | Body | `15px` | `400` | `1.6` | Open Sans |

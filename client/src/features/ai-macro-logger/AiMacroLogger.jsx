@@ -1058,7 +1058,7 @@ export default function AiMacroLogger({ inModal = false, onClose, onLogged, init
                 <div
                   key={idx}
                   className="ai-logger__row"
-                  style={{ borderColor: meta.border, borderLeftColor: meta.color, background: meta.bg }}
+                  style={{ borderColor: meta.border, background: meta.bg }}
                 >
                   {/* --- Compact one-line summary; click anywhere to expand --- */}
                   <div

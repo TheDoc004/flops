@@ -283,7 +283,7 @@ const IngredientCombobox = forwardRef(function IngredientCombobox({
                           onMouseEnter={() => setActiveIndex(idx)}
                           onMouseDown={preventOptionMouseDown}
                           onClick={() => selectItem(r)}
-                          style={{ width: '100%', textAlign: 'left', border: 'none', background: isActive ? '#eff6ff' : 'transparent', borderRadius: 8, padding: '12px 10px', cursor: 'pointer' }}
+                          style={{ width: '100%', textAlign: 'left', border: 'none', background: isActive ? 'var(--color-primary-subtle)' : 'transparent', borderRadius: 8, padding: '12px 10px', cursor: 'pointer' }}
                         >
                           <strong>{r.name}</strong>
                           {r.brand_name ? <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--color-text-muted)' }}>{r.brand_name}</span> : null}
@@ -363,7 +363,7 @@ const IngredientCombobox = forwardRef(function IngredientCombobox({
                         onMouseEnter={() => setActiveIndex(idx)}
                         onMouseDown={preventOptionMouseDown}
                         onClick={() => selectItem(r)}
-                        style={{ width: '100%', textAlign: 'left', border: 'none', background: isActive ? '#eff6ff' : 'transparent', borderRadius: 8, padding: '12px 10px', cursor: 'pointer' }}
+                        style={{ width: '100%', textAlign: 'left', border: 'none', background: isActive ? 'var(--color-primary-subtle)' : 'transparent', borderRadius: 8, padding: '12px 10px', cursor: 'pointer' }}
                       >
                         <ItemTitle item={r} />
                         <ItemMeta item={r} />
@@ -397,7 +397,7 @@ const IngredientCombobox = forwardRef(function IngredientCombobox({
                     onMouseEnter={() => setActiveIndex(idx)}
                     onMouseDown={preventOptionMouseDown}
                     onClick={() => selectItem(r)}
-                    style={{ width: '100%', textAlign: 'left', border: 'none', background: isActive ? '#eff6ff' : 'transparent', borderRadius: 8, padding: '12px 10px', cursor: 'pointer' }}
+                    style={{ width: '100%', textAlign: 'left', border: 'none', background: isActive ? 'var(--color-primary-subtle)' : 'transparent', borderRadius: 8, padding: '12px 10px', cursor: 'pointer' }}
                   >
                     <ItemTitle item={r} />
                     <ItemMeta item={r} />
